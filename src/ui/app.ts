@@ -1,9 +1,13 @@
 import { sfx } from '../audio';
 import * as m from '../model';
+import { clampShare, guessWorks, MUSCLES, MUSCLE_IDS, type Muscle } from '../muscles';
 import { data, exportBackup, replaceAll, save, saveFailed } from '../storage';
+import { muscleMap } from './body';
+import { celebrate } from './celebrate';
 import { progressChart } from './chart';
 import { confirmSheet, h, readNumber, sheet, stepper, toast } from './dom';
-import { draggable, type DropZone } from './drag';
+import { micIcon, talkSheet, type Spoken } from './talk';
+import { draggable, type Drop, type DropZone } from './drag';
 
 type Tab = 'today' | 'blocks' | 'progress';
 
@@ -14,6 +18,9 @@ const STARTERS: [string, number, number, number, number][] = [ // name, color, s
 const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 const kg = (w: number) => (w ? `${w} ${data.settings.unit}` : 'bodyweight');
 const setText = (x: { weight: number; reps: number }) => (x.weight ? `${x.weight}×${x.reps}` : `${x.reps}`);
+/** "135×8, all 4 sets" when they match, otherwise every set. */
+const setsText = (l: { weight: number; reps: number }[]) =>
+  l.length > 1 && l.every((x) => x.weight === l[0].weight && x.reps === l[0].reps) ? `${setText(l[0])}, all ${l.length} sets` : l.map(setText).join(', ');
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
@@ -23,6 +30,8 @@ export class App {
   private openId: string | null = null; // expanded block during a workout
   private adding = false; // tray shown mid-workout
   private chartId: string | null = null;
+  private muscle: Muscle | null = null; // picked on the muscle map
+  private glow: string | null = null; // block that just set a record, for one render
   private goUntil = 0; // keeps "Go!" up briefly after a rest
   private wake: WakeLockSentinel | null = null;
 
@@ -33,13 +42,14 @@ export class App {
 
   constructor(root: HTMLElement) {
     root.append(this.head, this.main, this.dock, this.nav);
-    if (data.today.startedAt !== null) this.openId = this.nextItem()?.id ?? null;
+    if (data.today.startedAt !== null) this.openId = m.nextSet(data)?.item.id ?? null;
     this.render();
     setInterval(() => this.tick(), 200);
     document.addEventListener('visibilitychange', () => { this.tick(); void this.keepAwake(); });
   }
 
   private commit() {
+    document.querySelector('.toast.undo')?.remove(); // an older undo would also throw away this change
     save();
     if (saveFailed) toast("Couldn't save. Storage may be full.");
     this.render();
@@ -88,7 +98,7 @@ export class App {
       live ? h('button', { class: 'btn primary small', onclick: () => this.finishSheet() }, 'Finish')
         : t.items.length ? h('button', { class: 'btn small', onclick: () => this.saveWorkoutSheet() }, 'Save') : null);
 
-    const stack = h('div', { class: 'stack' }, ...t.items.map((it, i) => this.stacked(it, i, live)));
+    const stack = h('div', { class: 'stack' }, ...m.units(t.items).map((u, i) => this.stackRow(u, i, live)));
     if (!t.items.length) {
       stack.append(h('div', { class: 'empty' }, h('b', {}, 'Nothing stacked yet'),
         h('span', {}, data.blocks.length ? 'Pull a block up from the tray, or tap it.' : 'Make your first block below.')));
@@ -107,16 +117,39 @@ export class App {
     return out;
   }
 
-  private stacked(it: m.Item, i: number, live: boolean) {
+  /** One row of the stack: a single block, or up to five together as a superset. */
+  private stackRow(u: m.Item[], i: number, live: boolean) {
+    const open = live && u.some((it) => it.id === this.openId);
+    const bricks = u.map((it) => this.stacked(it, u, live, open));
+    const el = u.length === 1 ? bricks[0] : h('div', { class: 'pair' }, h('div', { class: 'halves', 'data-n': u.length }, ...bricks), this.strap(u));
+    el.dataset.row = '';
+    el.style.zIndex = String(50 - Math.min(i, 49)); // each row covers the studs of the one below it
+    if (open) el.append(this.logger(u));
+    return el;
+  }
+
+  /** The bar that holds a superset together, and the handle for moving all of it at once. */
+  private strap(u: m.Item[]) {
+    const el = h('div', { class: 'strap' }, h('span', {}, u.length > 2 ? `Superset of ${u.length}` : 'Superset'), this.grip());
+    const pair = () => h('div', { class: 'halves', 'data-n': u.length, '--c': m.COLORS[u[0].color] }, ...u.map((it) => this.brick(it, it.sets.length, `${it.sets.length} sets`)));
+    queueMicrotask(() => draggable(el, el.parentElement!, {
+      from: 'stack', ghost: pair, zone: () => this.zone(), canPair: false, onDrop: (d) => this.drop(u.map((it) => it.id), d),
+    }));
+    return el;
+  }
+  private grip = () => h('span', { class: 'grip', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'));
+
+  private stacked(it: m.Item, u: m.Item[], live: boolean, open: boolean) {
     const doneN = it.sets.filter((x) => x.done).length;
-    const open = live && it.id === this.openId;
     const first = it.sets[0];
-    const el = this.brick(it, it.sets.length,
-      live ? `${doneN}/${it.sets.length} sets` : `${it.sets.length}×${first.reps} · ${kg(first.weight)}`,
-      h('span', { class: 'grip', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')));
-    el.dataset.item = it.id;
-    el.style.zIndex = String(50 - Math.min(i, 49)); // each brick covers the studs of the one below it
+    const multi = u.length > 1;
+    const name = multi ? `${'ABCDE'[u.indexOf(it)]}  ${it.name}` : it.name;
+    const el = this.brick({ name, color: it.color }, it.sets.length,
+      live ? `${doneN}/${it.sets.length} sets` : `${it.sets.length}×${first.reps} · ${kg(first.weight)}`, ...(multi ? [] : [this.grip()]));
+    el.dataset.id = it.id;
     el.classList.toggle('complete', live && doneN === it.sets.length);
+    el.classList.toggle('gold', live && m.records(data).some((x) => x.blockId === it.blockId));
+    el.classList.toggle('glow', this.glow === it.id);
     const face = el.querySelector<HTMLElement>('.face')!;
     const tap = () => {
       if (!live) return this.itemSheet(it);
@@ -132,15 +165,19 @@ export class App {
       from: 'stack',
       ghost: () => this.brick(it, it.sets.length, `${it.sets.length} sets`),
       zone: () => this.zone(),
-      onDrop: (at) => {
-        if (at === null) m.removeItem(data, it.id);
-        else m.moveItem(data, it.id, at);
-        sfx.snap();
-        this.commit();
-      },
+      canPair: true,
+      onSnap: sfx.snap,
+      onDrop: (d) => this.drop([it.id], d),
     });
-    if (open) el.append(this.logger(it));
     return el;
+  }
+
+  private drop(ids: string[], d: Drop) {
+    if (d.kind === 'tray') m.removeItems(data, ids);
+    else if (d.kind === 'row') m.moveItems(data, ids, d.index);
+    else m.pairItems(data, ids[0], d.targetId);
+    sfx.snap();
+    this.commit();
   }
 
   private zone(): DropZone | null {
@@ -148,63 +185,84 @@ export class App {
     return stack && { stack, scroller: this.main, tray: this.dock.querySelector<HTMLElement>('.tray') };
   }
 
-  /** The set-by-set rows inside an open block. */
-  private logger(it: m.Item) {
-    const last = m.lastTime(data, it.blockId);
-    const inputs: { weight: HTMLInputElement; reps: HTMLInputElement }[] = [];
-    const field = (i: number, key: 'weight' | 'reps') => {
-      const input = h('input', { inputmode: key === 'weight' ? 'decimal' : 'numeric', value: it.sets[i][key], 'aria-label': `Set ${i + 1} ${key}` });
+  /** The set-by-set rows inside an open block. A superset lists its exercises round by round. */
+  private logger(u: m.Item[]) {
+    const multi = u.length > 1;
+    const rounds = Math.max(...u.map((it) => it.sets.length));
+    const upNext = m.nextSet(data, u[0]);
+    const inputs = new Map(u.map((it) => [it, [] as { weight: HTMLInputElement; reps: HTMLInputElement }[]]));
+    const field = (it: m.Item, i: number, key: 'weight' | 'reps') => {
+      const input = h('input', { inputmode: key === 'weight' ? 'decimal' : 'numeric', value: it.sets[i][key], 'aria-label': `${multi ? `${it.name} ` : ''}Set ${i + 1} ${key}` });
       input.addEventListener('focus', () => input.select());
       // Updates fields in place: re-rendering here would eat the tap that moved focus away.
       input.addEventListener('change', () => {
         const n = readNumber(input.value);
         if (n !== null) m.editSet(it, i, { [key]: m.clamp(n, key) });
-        inputs.forEach((x, k) => { x[key].value = String(it.sets[k][key]); });
+        inputs.get(it)!.forEach((x, k) => { x[key].value = String(it.sets[k][key]); });
         save();
       });
       return input;
     };
-    const rows = it.sets.map((st, i) => {
-      inputs.push({ weight: field(i, 'weight'), reps: field(i, 'reps') });
-      return h('div', { class: st.done ? 'set done' : 'set' },
-        h('span', { class: 'n' }, i + 1), inputs[i].weight, h('span', { class: 'u' }, data.settings.unit),
-        inputs[i].reps, h('span', { class: 'u' }, 'reps'),
-        h('button', { class: 'check', 'aria-pressed': st.done, 'aria-label': `Set ${i + 1} done`, onclick: () => this.toggleSet(it, i) }, '✓'));
-    });
-    return h('div', { class: 'logger' },
-      last ? h('p', { class: 'last' }, `Last time, ${day(last.at)}: ${last.sets.map(setText).join(', ')}`) : null,
+    const row = (it: m.Item, i: number) => {
+      const st = it.sets[i];
+      const f = { weight: field(it, i, 'weight'), reps: field(it, i, 'reps') };
+      inputs.get(it)!.push(f);
+      const next = multi && upNext?.item === it && upNext.index === i;
+      return h('div', { class: `set${st.done ? ' done' : ''}${next ? ' next' : ''}`, '--c': m.COLORS[it.color] },
+        h('span', { class: multi ? 'n chip' : 'n' }, multi ? 'ABCDE'[u.indexOf(it)] : i + 1), f.weight, h('span', { class: 'u' }, data.settings.unit),
+        f.reps, h('span', { class: 'u' }, 'reps'),
+        h('button', { class: 'check', 'aria-pressed': st.done, 'aria-label': `${multi ? `${it.name} ` : ''}Set ${i + 1} done`, onclick: () => this.toggleSet(it, i) }, '✓'));
+    };
+    const rows = Array.from({ length: rounds }, (_, i) => [
+      multi ? h('p', { class: 'round-no' }, `Round ${i + 1}`) : null,
+      ...u.filter((it) => it.sets[i]).map((it) => row(it, i)),
+    ]).flat();
+    const longest = u.filter((it) => it.sets.length === rounds);
+    const edits = u.map((it, k) => h('button', { 'aria-label': `Edit ${it.name}`, onclick: () => this.itemSheet(it) }, u.length > 2 ? 'ABCDE'[k] : multi ? `Edit ${'ABCDE'[k]}` : 'More'));
+    const word = multi ? 'Round' : 'Set';
+    return h('div', { class: 'logger', '--c': m.COLORS[u[0].color] },
+      multi && u.some((it) => m.lastTime(data, it.blockId)) ? h('p', { class: 'round-no' }, 'Last time') : null,
+      ...u.map((it, k) => {
+        const last = m.lastTime(data, it.blockId);
+        return last && h('p', { class: multi ? 'last tight' : 'last' }, `${multi ? 'ABCDE'[k] : `Last time, ${day(last.at)}`}: ${setsText(last.sets)}`);
+      }),
       ...rows,
       h('div', { class: 'row tools' },
-        h('button', { disabled: it.sets.length <= 1 || it.sets[it.sets.length - 1].done, onclick: () => { m.resizeSets(it, it.sets.length - 1); this.commit(); } }, '− Set'),
-        h('button', { disabled: it.sets.length >= m.LIMITS.sets[1], onclick: () => { m.resizeSets(it, it.sets.length + 1); this.commit(); } }, '+ Set'),
-        h('button', { onclick: () => this.itemSheet(it) }, 'More')));
-  }
-
-  private nextItem(after?: m.Item) {
-    const l = data.today.items;
-    const todo = (i: m.Item) => i.sets.some((x) => !x.done);
-    return l.slice(after ? l.indexOf(after) : 0).find(todo) ?? l.find(todo);
+        h('button', { disabled: rounds <= 1 || longest.some((it) => it.sets[rounds - 1].done), onclick: () => { longest.forEach((it) => m.resizeSets(it, rounds - 1)); this.commit(); } }, `− ${word}`),
+        h('button', { disabled: rounds >= m.LIMITS.sets[1], onclick: () => { u.forEach((it) => m.resizeSets(it, rounds + 1)); this.commit(); } }, `+ ${word}`),
+        ...(u.length > 2 ? [] : edits)),
+      u.length > 2 ? h('div', { class: 'row tools' }, h('span', {}, 'Edit'), ...edits) : null);
   }
 
   private toggleSet(it: m.Item, i: number) {
     const st = it.sets[i];
+    const best = () => m.records(data).find((r) => r.blockId === it.blockId);
+    const before = best()?.weight ?? -1;
     st.done = !st.done;
     data.rest = null;
     this.goUntil = 0;
+    const record = st.done ? best() : undefined;
+    const isRecord = !!record && record.weight > before;
+    const next = m.nextSet(data, it);
     if (st.done) {
-      sfx.done();
-      const next = this.nextItem(it);
+      if (isRecord) {
+        this.glow = it.id;
+        sfx.record();
+        celebrate('New record!', `${record.name}: ${kg(record.weight)}${record.before ? `, up ${Math.round((record.weight - record.before) * 100) / 100}` : ''}`);
+      } else sfx.done();
       if (next) {
-        this.openId = next.id;
+        this.openId = next.item.id;
         this.adding = false;
-        const label = `Next: ${next.name}, set ${next.sets.findIndex((x) => !x.done) + 1}`;
-        if (it.rest) data.rest = { endsAt: Date.now() + it.rest * 1000, total: it.rest, label };
+        const rest = m.restAfter(data, it, i);
+        if (rest) data.rest = { endsAt: Date.now() + rest * 1000, total: rest, label: `Next: ${next.item.name}, set ${next.index + 1}` };
       }
     }
     this.commit();
-    const open = this.main.querySelector('.logger .set:not(.done)');
-    if (st.done) open?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    if (st.done && !this.nextItem()) this.finishSheet();
+    this.glow = null;
+    if (!st.done) return;
+    const row = this.main.querySelector('.set.next') ?? this.main.querySelector('.logger .set:not(.done)');
+    row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (!next) setTimeout(() => { if (data.today.startedAt !== null && !document.querySelector('dialog')) this.finishSheet(); }, isRecord ? 2400 : 0);
   }
 
   private start() {
@@ -222,18 +280,20 @@ export class App {
     }
     const text = done === total ? `All ${plural(total, 'set')} done.` : `${done} of ${total} sets done. Only the finished ones are saved.`;
     confirmSheet('Finish workout?', text, 'Finish', () => {
+      const best = m.records(data);
       const s = m.finish(data)!;
       this.adding = false;
       this.commit();
-      this.summary(s);
+      this.summary(s, best);
     }, false);
   }
 
-  private summary(ses: m.Session) {
+  private summary(ses: m.Session, best: ReturnType<typeof m.records>) {
     const ups = m.upgrades(data, ses);
     const mins = Math.max(1, Math.round((ses.endedAt - ses.startedAt) / 60000));
     sheet('Workout saved', (close) => [
       h('p', {}, `${plural(ses.items.length, 'exercise')}, ${plural(ses.items.reduce((n, i) => n + i.sets.length, 0), 'set')}, ${mins} min.`),
+      ...best.map((x) => h('p', { class: 'best' }, `★ New record: ${x.name}, ${kg(x.weight)}`)),
       ...(ups.length ? [
         h('p', {}, 'You went heavier than these blocks are set to:'),
         h('ul', {}, ...ups.map((u) => h('li', {}, `${u.block.name}: ${kg(u.block.weight)} → ${kg(u.weight)}`))),
@@ -246,25 +306,31 @@ export class App {
   /** Targets for one block in today's stack; the saved block is untouched. */
   private itemSheet(it: m.Item) {
     const live = data.today.startedAt !== null;
+    const u = m.unitOf(data, it);
+    const rows = m.units(data.today.items);
+    const below = rows[rows.findIndex((x) => x.includes(it)) + 1];
     const next = () => Math.max(0, it.sets.findIndex((x) => !x.done));
     const doneN = it.sets.filter((x) => x.done).length;
     const d = sheet(it.name, (close) => [
-      h('p', { class: 'muted' }, 'Changes here are for today only.'),
+      h('p', { class: 'muted' }, u.length > 1 ? 'Changes here are for today only. A superset rests once every exercise in the round is done, using the longest of their rest times.' : 'Changes here are for today only.'),
       live ? null : stepper('Sets', () => it.sets.length, (n) => { m.resizeSets(it, n); return it.sets.length; }, 1),
       doneN === it.sets.length ? null : stepper('Reps', () => it.sets[next()].reps, (n) => { m.editSet(it, next(), { reps: m.clamp(n, 'reps') }); return it.sets[next()].reps; }, 1),
       doneN === it.sets.length ? null : this.weightStepper(() => it.sets[next()].weight, (n) => { m.editSet(it, next(), { weight: n }); }),
       stepper('Rest (sec)', () => it.rest, (n) => (it.rest = m.clamp(n, 'rest')), 15),
+      u.length > 1 ? h('button', { class: 'btn wide', onclick: () => { m.splitPair(data, it); close(); } }, 'Split superset') : null,
+      below?.length === 1 && u.length < m.MAX_SUPERSET ? h('button', { class: 'btn wide', onclick: () => { m.pairItems(data, below[0].id, it.id); sfx.snap(); close(); } }, u.length > 1 ? `Add ${below[0].name} to superset` : `Superset with ${below[0].name}`) : null,
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => { this.shift(it, -1); close(); } }, 'Move up'),
         h('button', { class: 'btn', onclick: () => { this.shift(it, 1); close(); } }, 'Move down')),
       h('div', { class: 'row' },
-        h('button', { class: 'btn danger', onclick: () => { m.removeItem(data, it.id); close(); } }, 'Remove'),
+        h('button', { class: 'btn danger', onclick: () => { m.removeItems(data, [it.id]); close(); } }, 'Remove'),
         h('button', { class: 'btn primary', onclick: close }, 'Done')),
     ]);
     d.addEventListener('close', () => this.commit());
   }
   private shift(it: m.Item, by: number) {
-    m.moveItem(data, it.id, Math.max(0, data.today.items.indexOf(it) + by));
+    const at = m.units(data.today.items).findIndex((u) => u.includes(it));
+    m.moveItems(data, m.unitOf(data, it).map((x) => x.id), Math.max(0, at + by));
   }
   private weightStepper(get: () => number, set: (n: number) => void) {
     return stepper(`Weight (${data.settings.unit})`, get, (n) => { set(m.clamp(n, 'weight')); return get(); }, data.settings.unit === 'kg' ? 2.5 : 5);
@@ -303,19 +369,48 @@ export class App {
   private tray() {
     if (!data.workouts.length) this.trayKind = 'blocks';
     const tiles = this.trayKind === 'blocks' ? data.blocks.map((b) => this.tile(this.brick(b, b.sets, `${b.sets}×${b.reps} · ${kg(b.weight)}`), b.name,
-      () => this.brick(b, b.sets, this.blockSub(b)), (at) => m.insertBlock(data, b.id, at)))
-      : data.workouts.map((w) => this.tile(this.workoutBrick(w), w.name, () => this.workoutBrick(w), (at) => m.insertWorkout(data, w.id, at)));
+      () => this.brick(b, b.sets, this.blockSub(b)), (at) => m.insertBlock(data, b.id, at), true))
+      : data.workouts.map((w) => this.tile(this.workoutBrick(w), w.name, () => this.workoutBrick(w), (at) => { m.insertWorkout(data, w.id, at); return null; }, false));
     const seg = (k: 'blocks' | 'workouts', label: string) =>
       h('button', { 'aria-pressed': this.trayKind === k, onclick: () => { this.trayKind = k; this.render(); } }, label);
     return h('section', { class: 'tray', 'aria-label': 'Saved blocks' },
-      data.workouts.length ? h('div', { class: 'seg' }, seg('blocks', 'Exercises'), seg('workouts', 'Workouts')) : null,
+      h('div', { class: 'tray-top' },
+        data.workouts.length ? h('div', { class: 'seg' }, seg('blocks', 'Exercises'), seg('workouts', 'Workouts')) : h('b', {}, 'Your blocks'),
+        h('button', { class: 'btn small mic', onclick: () => talkSheet(data.today.startedAt !== null, (mode, items) => this.applySpoken(mode, items)) }, micIcon(), 'Say it')),
       h('div', { class: 'tiles' }, ...tiles,
         this.trayKind === 'blocks' ? h('button', { class: 'new', onclick: () => this.blockSheet() }, '+ New block') : null),
       h('div', { class: 'bin' }, 'Drop here to remove'));
   }
 
-  private tile(el: HTMLElement, name: string, ghost: () => HTMLElement, add: (at?: number) => void) {
-    const put = (at?: number) => { add(at); sfx.snap(); this.commit(); };
+  private applySpoken(mode: 'replace' | 'add', items: Spoken[]) {
+    const before = structuredClone(data.today);
+    const made: string[] = [];
+    if (mode === 'replace') data.today = m.emptyToday();
+    for (const x of items) {
+      if (x.kind === 'workout') m.insertWorkout(data, x.id);
+      else if (x.kind === 'block') m.insertBlock(data, x.id);
+      else {
+        m.saveBlock(data, x.block);
+        made.push(x.block.id);
+        m.insertBlock(data, x.block.id);
+      }
+    }
+    sfx.snap();
+    this.commit();
+    toast(mode === 'replace' ? "Today's stack is set" : 'Added to today', () => {
+      data.today = before;
+      for (const id of made) m.deleteBlock(data, id);
+      this.commit();
+    });
+  }
+
+  private tile(el: HTMLElement, name: string, ghost: () => HTMLElement, add: (at?: number) => m.Item | null, canPair: boolean) {
+    const put = (at?: number, beside?: string) => {
+      const it = add(at);
+      if (it && beside) m.pairItems(data, it.id, beside);
+      sfx.snap();
+      this.commit();
+    };
     const tap = () => { put(); this.main.scrollTo({ top: this.main.scrollHeight, behavior: 'smooth' }); };
     el.classList.add('tile');
     el.tabIndex = 0;
@@ -323,7 +418,10 @@ export class App {
     el.setAttribute('aria-label', `Add ${name}`);
     el.addEventListener('click', tap);
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter') tap(); });
-    draggable(el, el, { from: 'tray', ghost, zone: () => this.zone(), onDrop: (at) => { if (at !== null) put(at); } });
+    draggable(el, el, { from: 'tray', ghost, zone: () => this.zone(), canPair, onSnap: sfx.snap, onDrop: (d) => {
+      if (d.kind === 'row') put(d.index);
+      else if (d.kind === 'pair') put(undefined, d.targetId);
+    } });
     return el;
   }
 
@@ -405,7 +503,7 @@ export class App {
       out.push(h('div', { class: 'empty' }, h('b', {}, 'No blocks yet'),
         h('span', {}, 'A block is one exercise: its sets, reps, weight and rest.'),
         h('button', { class: 'btn', onclick: () => {
-          for (const [name, color, sets, reps, rest] of STARTERS) m.saveBlock(data, { id: m.uid(), name, color, sets, reps, weight: 0, rest });
+          for (const [name, color, sets, reps, rest] of STARTERS) m.saveBlock(data, { id: m.uid(), name, color, sets, reps, weight: 0, rest, works: guessWorks(name) });
           this.commit();
         } }, 'Add six common lifts')));
     }
@@ -422,7 +520,7 @@ export class App {
 
   private workoutSheet(w: m.Workout) {
     sheet(w.name, (close) => [
-      h('ul', {}, ...w.parts.map((p) => h('li', {}, `${data.blocks.find((b) => b.id === p.blockId)?.name ?? 'Deleted block'}: ${p.sets}×${p.reps}`))),
+      h('ul', {}, ...m.units(w.parts).map((u) => h('li', {}, u.map((p) => `${data.blocks.find((b) => b.id === p.blockId)?.name ?? 'Deleted block'} ${p.sets}×${p.reps}`).join(' + ') + (u.length > 1 ? ' (superset)' : '')))),
       h('p', { class: 'muted' }, 'To change it, stack it on Today, rearrange, and save under the same name.'),
       h('div', { class: 'row' },
         h('button', { class: 'btn danger', onclick: () => { close(); confirmSheet(`Delete “${w.name}”?`, 'Its blocks and your history stay.', 'Delete', () => { data.workouts = data.workouts.filter((x) => x !== w); this.commit(); }); } }, 'Delete'),
@@ -431,11 +529,18 @@ export class App {
   }
 
   private blockSheet(old?: m.Block) {
-    const b: m.Block = old ? { ...old } : { id: m.uid(), name: '', color: data.blocks.length % m.COLORS.length, sets: 3, reps: 10, weight: 0, rest: 90 };
+    const b: m.Block = old ? structuredClone(old) : { id: m.uid(), name: '', color: data.blocks.length % m.COLORS.length, sets: 3, reps: 10, weight: 0, rest: 90, works: { main: null, also: [] } };
     const preview = h('div', { class: 'preview' });
     const name = h('input', { class: 'text', maxlength: 40, value: b.name, placeholder: 'Exercise name', 'aria-label': 'Exercise name', enterkeyhint: 'done' });
     const paint = () => preview.replaceChildren(this.brick({ name: b.name || 'New block', color: b.color }, b.sets, this.blockSub(b)));
-    name.addEventListener('input', () => { b.name = name.value.trim(); paint(); });
+    let guessing = !old; // fill muscles in from the name until they are set by hand
+    const muscles = h('div', { class: 'works' });
+    const paintMuscles = () => muscles.replaceChildren(...this.muscleFields(b, () => { guessing = false; paintMuscles(); }));
+    name.addEventListener('input', () => {
+      b.name = name.value.trim();
+      if (guessing) { b.works = guessWorks(b.name); paintMuscles(); }
+      paint();
+    });
     const num = (label: string, key: 'sets' | 'reps' | 'rest', step: number) => stepper(label, () => b[key], (n) => { b[key] = m.clamp(n, key); paint(); return b[key]; }, step);
     const colors = h('div', { class: 'colors', role: 'group', 'aria-label': 'Color' }, ...m.COLORS.map((c, i) =>
       h('button', { type: 'button', '--c': c, 'aria-label': `Color ${i + 1}`, 'aria-pressed': i === b.color, onclick: () => {
@@ -444,6 +549,7 @@ export class App {
         paint();
       } })));
     paint();
+    paintMuscles();
     const d = sheet(old ? 'Edit block' : 'New block', (close) => [
       h('form', { onsubmit: (e: Event) => {
         e.preventDefault();
@@ -457,12 +563,43 @@ export class App {
         num('Sets', 'sets', 1), num('Reps', 'reps', 1),
         this.weightStepper(() => b.weight, (n) => { b.weight = n; paint(); }),
         num('Rest (sec)', 'rest', 15),
+        muscles,
         h('div', { class: 'row' },
           old ? h('button', { type: 'button', class: 'btn danger', onclick: () => { close(); confirmSheet(`Delete “${old.name}”?`, 'It also leaves any saved workouts. Your history stays.', 'Delete', () => { m.deleteBlock(data, old.id); this.commit(); }); } }, 'Delete') : null,
           h('button', { class: 'btn primary grow' }, 'Save block'))),
     ]);
     if (!old) d.querySelector<HTMLInputElement>('input.text')?.focus();
     else (document.activeElement as HTMLElement | null)?.blur(); // don't pop the keyboard up when editing
+  }
+
+  private muscleFields(b: m.Block, changed: () => void): Node[] {
+    const w = b.works;
+    const used = new Set([w.main, ...w.also.map((a) => a.muscle)]);
+    const opts = (list: Muscle[], sel: Muscle | null) => list.map((x) => h('option', { value: x, selected: x === sel }, MUSCLES[x]));
+    const main = h('select', { 'aria-label': 'Main muscle', onchange: () => {
+      w.main = (main.value || null) as Muscle | null;
+      w.also = w.also.filter((a) => a.muscle !== w.main);
+      changed();
+    } }, h('option', { value: '', selected: !w.main }, 'None'), ...opts(MUSCLE_IDS, w.main));
+    const add = h('select', { 'aria-label': 'Add another muscle', onchange: () => {
+      w.also.push({ muscle: add.value as Muscle, share: null });
+      changed();
+    } }, h('option', { value: '' }, '+ Add another muscle'), ...opts(MUSCLE_IDS.filter((x) => !used.has(x)), null));
+    return [
+      h('div', { class: 'field' }, h('span', {}, 'Main muscle'), main),
+      ...w.also.map((a) => {
+        const now = Math.round((a.share ?? data.settings.share) * 100);
+        const label = h('b', {}, `${now}%`);
+        const slider = h('input', { type: 'range', min: 5, max: 100, step: 5, value: now, 'aria-label': `How much ${MUSCLES[a.muscle]} works` });
+        slider.addEventListener('input', () => { a.share = clampShare(Number(slider.value) / 100); label.textContent = `${slider.value}%`; });
+        slider.addEventListener('change', changed); // brings up the reset button
+        return h('div', { class: 'also' }, h('span', {}, MUSCLES[a.muscle]), slider, label,
+          h('button', { type: 'button', class: 'icon', 'aria-label': `Remove ${MUSCLES[a.muscle]}`, onclick: () => { w.also = w.also.filter((x) => x !== a); changed(); } }, '✕'));
+      }),
+      w.also.length ? h('p', { class: 'muted' }, `How much of each set these muscles get. Sliders you haven't moved follow the default in Settings, now ${Math.round(data.settings.share * 100)}%.`) : null,
+      w.also.some((a) => a.share !== null) ? h('button', { type: 'button', class: 'btn small', onclick: () => { w.also.forEach((a) => { a.share = null; }); changed(); } }, 'Reset sliders to default') : null,
+      w.main ? add : null,
+    ].filter((x) => x !== null);
   }
 
   /* ---------------- progress ---------------- */
@@ -472,6 +609,10 @@ export class App {
     const st = m.stats(data);
     const tile = (n: number, label: string) => h('div', {}, h('b', {}, n), h('span', {}, label));
     const out: Node[] = [h('div', { class: 'stats' }, tile(st.thisWeek, 'this week'), tile(st.streak, 'week streak'), tile(st.total, 'workouts'))];
+    const load = m.muscleLoad(data);
+    if (data.sessions.length || Object.keys(load).length) {
+      out.push(h('section', { class: 'panel' }, h('h2', {}, 'Muscles, last 7 days'), muscleMap(load, this.muscle, (x) => { this.muscle = x; })));
+    }
     if (!data.sessions.length) {
       out.push(h('div', { class: 'empty' }, h('b', {}, 'No workouts yet'), h('span', {}, 'Finish one and your numbers show up here.')));
       return out;
@@ -497,10 +638,18 @@ export class App {
       const seg = (label: string, opts: [string, boolean, () => void][]) => h('div', { class: 'field' }, h('span', {}, label),
         h('div', { class: 'seg' }, ...opts.map(([t, on, run]) => h('button', { 'aria-pressed': on, onclick: () => { run(); this.commit(); close(); this.settings(); } }, t))));
       const set = data.settings;
+      const label = h('b', {}, `${Math.round(set.share * 100)}%`);
+      const slider = h('input', { type: 'range', min: 5, max: 100, step: 5, value: Math.round(set.share * 100), 'aria-label': 'Default credit for secondary muscles' });
+      slider.addEventListener('input', () => { label.textContent = `${slider.value}%`; });
+      slider.addEventListener('change', () => { set.share = clampShare(Number(slider.value) / 100); this.commit(); });
+      const share = h('div', { class: 'also' }, h('span', {}, 'Default'), slider, label);
       return [
         seg('Weight unit', [['lb', set.unit === 'lb', () => { set.unit = 'lb'; }], ['kg', set.unit === 'kg', () => { set.unit = 'kg'; }]]),
         h('p', { class: 'muted' }, 'Changes the label only. Numbers you already entered are not converted.'),
         seg('Sound', [['On', set.sound, () => { set.sound = true; }], ['Off', !set.sound, () => { set.sound = false; }]]),
+        h('h2', {}, 'Secondary muscles'),
+        share,
+        h('p', { class: 'muted' }, 'How much of each set they get on the muscle map by default. Sliders you set yourself on a block stay as they are.'),
         h('h2', {}, 'Backup'),
         h('p', { class: 'muted' }, 'Everything lives on this phone. Deleting the app icon deletes it, so save a backup now and then.'),
         h('div', { class: 'row' },

@@ -4,10 +4,11 @@ A personal gym tracker for iPhone. Each exercise is a block. Stack blocks into t
 
 ## How it works
 
-- **Today**: pull blocks up from the tray (or tap them). Reorder with the grip, or press and hold a block. Drop one on the tray to remove it. **Save** turns the stack into a workout block you can drop in whole.
-- **Start workout**: tick off sets. Each tick starts that block's rest timer, with −15, +15 and Skip. Changing a set's weight or reps carries to the sets after it.
+- **Today**: pull blocks up from the tray (or tap them). Reorder with the grip, or press and hold a block. Drop one on the tray to remove it. Pause over another block to snap beside it as a **superset** of up to five; drag a block out to remove it, or use the bar underneath to move the whole thing. **Save** turns the stack into a workout block you can drop in whole.
+- **Say it**: say or type a list ("bench press, tricep press and shoulder raise") or a saved workout ("today is push"). It replaces today's stack unless you start with "add". You check a preview first, it offers to create exercises you don't have, and there's an Undo.
+- **Start workout**: tick off sets. Each tick starts that block's rest timer, with −15, +15 and Skip. Changing a set's weight or reps carries to the sets after it. Supersets alternate between exercises and rest only once the round is done, for the longest of their rests. Lifting heavier than in any past workout sets off a celebration.
 - **Blocks**: make and edit exercises (sets, reps, weight, rest, color) and saved workouts. Weight 0 means bodyweight.
-- **Progress**: heaviest set over time per exercise, weekly streak, full history.
+- **Progress**: heaviest set over time per exercise, weekly streak, full history. The muscle map counts sets per muscle over the last 7 days: the main muscle gets every set in full, the others get the share set with their slider, or the default from Settings if it was never moved. Retagging a block also updates past workouts.
 - **Settings** (gear): lb or kg label, sound, backup export and import.
 
 ## Run it
@@ -27,11 +28,15 @@ Pushing to `main` runs `.github/workflows/deploy.yml`, which tests, builds and p
 ## Code
 
 - `src/model.ts`: all data and rules, no DOM. Tested in `tests/`. `parse()` validates saves and backups; add new fields there.
+- `src/muscles.ts`: muscle groups and the guesses made from exercise names.
+- `src/voice.ts`: turns spoken or typed text into blocks. Runs on the device and is tested in `tests/`.
 - `src/storage.ts`: localStorage and backup export. To add sync later, this is the file to change.
 - `src/ui/drag.ts`: touch and mouse dragging.
+- `src/ui/body.ts`: the muscle map drawing.
 - `src/ui/app.ts`: screens, tray, rest timer.
 
 ## Limits
 
+- Safari's speech recognition may not work from a Home Screen icon. The Say it panel then uses the keyboard's dictation key instead. Where speech recognition does work, the browser may send audio to Apple or Google to turn it into text.
 - Deleting the Home Screen icon deletes the data. Export a backup now and then.
 - iPhones pause web apps when locked or in the background, so the end-of-rest beep only plays while the app is open. The app keeps the screen on during a workout, and the countdown is still correct when you come back.

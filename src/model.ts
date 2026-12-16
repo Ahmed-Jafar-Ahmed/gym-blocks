@@ -1,5 +1,7 @@
 /** The whole app state and every rule that changes it. No DOM in here, so it is easy to test. */
 
+import { clampShare, guessWorks, parseWorks, type Muscle, type Works } from './muscles';
+
 export interface Targets {
   sets: number;
   reps: number;
@@ -10,12 +12,13 @@ export interface Block extends Targets {
   id: string;
   name: string;
   color: number; // index into COLORS
+  works: Works;
 }
 /** A saved stack. Weight is left out on purpose: it always comes from the block, so it never goes stale. */
 export interface Workout {
   id: string;
   name: string;
-  parts: { blockId: string; sets: number; reps: number; rest: number }[];
+  parts: { blockId: string; sets: number; reps: number; rest: number; pair?: string }[];
 }
 export interface SetLog {
   weight: number;
@@ -28,6 +31,7 @@ export interface Item {
   name: string;
   color: number;
   rest: number;
+  pair?: string; // neighbours sharing this id are a superset
   sets: SetLog[];
 }
 export interface Today {
@@ -40,7 +44,8 @@ export interface Session {
   name: string;
   startedAt: number;
   endedAt: number;
-  items: { blockId: string; name: string; color: number; sets: { weight: number; reps: number }[] }[];
+  // `works` is a copy for when the block gets deleted; while it exists, the block's own tags are used
+  items: { blockId: string; name: string; color: number; works?: Works; sets: { weight: number; reps: number }[] }[];
 }
 export interface Data {
   version: 1;
@@ -49,7 +54,7 @@ export interface Data {
   today: Today;
   sessions: Session[]; // oldest first
   rest: { endsAt: number; total: number; label: string } | null;
-  settings: { unit: 'kg' | 'lb'; sound: boolean };
+  settings: { unit: 'kg' | 'lb'; sound: boolean; share: number }; // share: default credit for secondary muscles
 }
 
 export const COLORS = ['#ff7a6b', '#ffa94d', '#ffd43b', '#69db7c', '#3bc9db', '#74a7ff', '#b197fc', '#f783ac'];
@@ -63,7 +68,7 @@ export function emptyToday(): Today {
 export function fresh(): Data {
   return {
     version: 1, blocks: [], workouts: [], today: emptyToday(), sessions: [], rest: null,
-    settings: { unit: 'lb', sound: true },
+    settings: { unit: 'lb', sound: true, share: 1 },
   };
 }
 
@@ -84,35 +89,104 @@ export function makeItem(b: Block, t: Partial<Targets> = {}): Item {
   };
 }
 
-export function insertBlock(d: Data, blockId: string, at = d.today.items.length) {
+export const MAX_SUPERSET = 5;
+
+/** Groups a list into rows: a superset is a row of two to five, everything else a row of one. */
+export function units<T extends { pair?: string }>(list: T[]): T[][] {
+  const out: T[][] = [];
+  for (const x of list) {
+    const row = out[out.length - 1];
+    if (row && x.pair && row[0].pair === x.pair && row.length < MAX_SUPERSET) row.push(x);
+    else out.push([x]);
+  }
+  return out;
+}
+/** Clears the link on anything whose partners are all gone. */
+function fixPairs<T extends { pair?: string }>(list: T[]): T[] {
+  for (const u of units(list)) if (u.length === 1) delete u[0].pair;
+  return list;
+}
+export function unitOf(d: Data, it: Item): Item[] {
+  return units(d.today.items).find((u) => u.includes(it)) ?? [it];
+}
+
+/** Positions in the stack count rows, so nothing can land inside a superset by accident. */
+function place(d: Data, items: Item[], at = Infinity) {
+  const rows = units(d.today.items);
+  rows.splice(at, 0, items);
+  d.today.items = rows.flat();
+}
+function take(d: Data, ids: string[]): Item[] {
+  const taken = d.today.items.filter((i) => ids.includes(i.id));
+  d.today.items = fixPairs(d.today.items.filter((i) => !ids.includes(i.id)));
+  return fixPairs(taken);
+}
+
+export function insertBlock(d: Data, blockId: string, at?: number): Item | null {
   const b = d.blocks.find((x) => x.id === blockId);
-  if (b) d.today.items.splice(at, 0, makeItem(b));
+  if (!b) return null;
+  const it = makeItem(b);
+  place(d, [it], at);
+  return it;
 }
 
 /** Drops a whole saved workout in. Parts whose block was deleted are skipped. */
-export function insertWorkout(d: Data, workoutId: string, at = d.today.items.length) {
+export function insertWorkout(d: Data, workoutId: string, at?: number) {
   const w = d.workouts.find((x) => x.id === workoutId);
   if (!w) return;
-  const items = w.parts.flatMap((p) => {
-    const b = d.blocks.find((x) => x.id === p.blockId);
-    return b ? [makeItem(b, { sets: p.sets, reps: p.reps, rest: p.rest })] : [];
+  const items = units(w.parts).flatMap((u) => {
+    const pair = u.length > 1 ? uid() : undefined;
+    return u.flatMap((p) => {
+      const b = d.blocks.find((x) => x.id === p.blockId);
+      return b ? [{ ...makeItem(b, { sets: p.sets, reps: p.reps, rest: p.rest }), ...(pair && { pair }) }] : [];
+    });
   });
   if (!d.today.items.length) d.today.name = w.name;
-  d.today.items.splice(at, 0, ...items);
+  place(d, fixPairs(items), at);
 }
 
-/** `to` is the position among the other items, i.e. counted with the moved one taken out. */
-export function moveItem(d: Data, itemId: string, to: number) {
-  const list = d.today.items;
-  const from = list.findIndex((i) => i.id === itemId);
-  if (from < 0) return;
-  const [it] = list.splice(from, 1);
-  list.splice(to, 0, it);
+/** Moves a block or a whole superset. `to` counts rows with the moved ones taken out. */
+export function moveItems(d: Data, ids: string[], to: number) {
+  place(d, take(d, ids), to);
 }
 
-export function removeItem(d: Data, itemId: string) {
-  d.today.items = d.today.items.filter((i) => i.id !== itemId);
+/** Adds a block to the end of the target's superset, starting one if needed. Full supersets are left alone. */
+export function pairItems(d: Data, id: string, targetId: string) {
+  const target = d.today.items.find((i) => i.id === targetId);
+  if (!target || id === targetId || unitOf(d, target).filter((i) => i.id !== id).length >= MAX_SUPERSET) return;
+  const [it] = take(d, [id]);
+  if (!it) return;
+  const row = unitOf(d, target);
+  it.pair = target.pair ??= uid();
+  d.today.items.splice(d.today.items.indexOf(row[row.length - 1]) + 1, 0, it);
+}
+export function splitPair(d: Data, it: Item) {
+  for (const x of unitOf(d, it)) delete x.pair;
+}
+
+export function removeItems(d: Data, ids: string[]) {
+  take(d, ids);
   if (!d.today.items.length && d.today.startedAt === null) d.today.name = '';
+}
+
+/** The next set to do, starting from `from`'s row. Supersets go round all their exercises. */
+export function nextSet(d: Data, from?: Item): { item: Item; index: number } | null {
+  const rows = units(d.today.items);
+  const start = from ? Math.max(0, rows.findIndex((u) => u.includes(from))) : 0;
+  for (const u of [...rows.slice(start), ...rows.slice(0, start)]) {
+    for (let index = 0; index < Math.max(...u.map((i) => i.sets.length)); index++) {
+      const item = u.find((i) => i.sets[index] && !i.sets[index].done);
+      if (item) return { item, index };
+    }
+  }
+  return null;
+}
+
+/** Seconds to rest after finishing a set. A superset rests only once the whole round is done. */
+export function restAfter(d: Data, it: Item, index: number): number {
+  const u = unitOf(d, it);
+  if (u.some((x) => x.sets[index] && !x.sets[index].done)) return 0;
+  return Math.max(...u.map((x) => x.rest));
 }
 
 /** Changing a set's weight or reps carries forward to the later sets you haven't done yet. */
@@ -140,7 +214,7 @@ export function counts(t: Today) {
 export function finish(d: Data, now = Date.now()): Session | null {
   const items = d.today.items
     .map((i) => ({
-      blockId: i.blockId, name: i.name, color: i.color,
+      blockId: i.blockId, name: i.name, color: i.color, works: structuredClone(worksOf(d, i)),
       sets: i.sets.filter((s) => s.done).map(({ weight, reps }) => ({ weight, reps })),
     }))
     .filter((i) => i.sets.length);
@@ -164,7 +238,7 @@ export function saveBlock(d: Data, b: Block) {
 
 export function deleteBlock(d: Data, id: string) {
   d.blocks = d.blocks.filter((b) => b.id !== id);
-  for (const w of d.workouts) w.parts = w.parts.filter((p) => p.blockId !== id);
+  for (const w of d.workouts) w.parts = fixPairs(w.parts.filter((p) => p.blockId !== id));
   d.workouts = d.workouts.filter((w) => w.parts.length);
 }
 
@@ -172,8 +246,9 @@ export function deleteBlock(d: Data, id: string) {
 export function saveWorkout(d: Data, name: string) {
   const parts = d.today.items
     .filter((i) => d.blocks.some((b) => b.id === i.blockId))
-    .map((i) => ({ blockId: i.blockId, sets: i.sets.length, reps: i.sets[0].reps, rest: i.rest }));
+    .map((i) => ({ blockId: i.blockId, sets: i.sets.length, reps: i.sets[0].reps, rest: i.rest, ...(i.pair && { pair: i.pair }) }));
   if (!parts.length) return;
+  fixPairs(parts);
   const old = d.workouts.find((w) => w.name.toLowerCase() === name.toLowerCase());
   if (old) Object.assign(old, { name, parts });
   else d.workouts.push({ id: uid(), name, parts });
@@ -199,6 +274,22 @@ export function lastTime(d: Data, blockId: string): Point | null {
   return series(d, blockId).pop() ?? null;
 }
 
+/** Heaviest weight in past workouts, or null if this exercise was never logged. */
+export function bestWeight(d: Data, blockId: string): number | null {
+  const all = series(d, blockId).map((p) => p.weight);
+  return all.length ? Math.max(...all) : null;
+}
+
+/** Exercises in today's stack with a finished set heavier than every past workout. First-timers don't count. */
+export function records(d: Data): { blockId: string; name: string; weight: number; before: number }[] {
+  return [...new Set(d.today.items.map((i) => i.blockId))].flatMap((blockId) => {
+    const before = bestWeight(d, blockId);
+    const items = d.today.items.filter((i) => i.blockId === blockId);
+    const weight = Math.max(-1, ...items.flatMap((i) => i.sets.filter((x) => x.done).map((x) => x.weight)));
+    return before !== null && weight > before ? [{ blockId, name: items[0].name, weight, before }] : [];
+  });
+}
+
 /** Blocks lifted heavier in this session than their saved weight. */
 export function upgrades(d: Data, s: Session): { block: Block; weight: number }[] {
   return d.blocks.flatMap((block) => {
@@ -206,6 +297,33 @@ export function upgrades(d: Data, s: Session): { block: Block; weight: number }[
     const weight = sets.length ? heaviest(sets).weight : 0;
     return weight > block.weight ? [{ block, weight }] : [];
   });
+}
+
+/** The block's current tags, so fixing a tag also fixes past workouts. */
+function worksOf(d: Data, i: { blockId: string; name: string; works?: Works }): Works {
+  return d.blocks.find((b) => b.id === i.blockId)?.works ?? i.works ?? guessWorks(i.name);
+}
+
+export interface Load { sets: number; from: { name: string; sets: number; share: number }[] }
+
+/** Sets per muscle over the last seven days, including sets ticked off in the current workout. */
+export function muscleLoad(d: Data, now = Date.now()): Partial<Record<Muscle, Load>> {
+  const out: Partial<Record<Muscle, Load>> = {};
+  const add = (i: { blockId: string; name: string; works?: Works }, sets: number) => {
+    if (!sets) return;
+    const w = worksOf(d, i);
+    const name = d.blocks.find((b) => b.id === i.blockId)?.name ?? i.name;
+    for (const { muscle, share } of [...(w.main ? [{ muscle: w.main, share: 1 }] : []), ...w.also.map((a) => ({ muscle: a.muscle, share: a.share ?? d.settings.share }))]) {
+      const load = (out[muscle] ??= { sets: 0, from: [] });
+      load.sets += sets * share;
+      const same = load.from.find((f) => f.name === name && f.share === share);
+      if (same) same.sets += sets;
+      else load.from.push({ name, sets, share });
+    }
+  };
+  for (const s of d.sessions) if (s.endedAt > now - 7 * 864e5) for (const i of s.items) add(i, i.sets.length);
+  for (const i of d.today.items) add(i, i.sets.filter((x) => x.done).length);
+  return out;
 }
 
 export function weekStart(t: number): number {
@@ -247,30 +365,34 @@ export function parse(raw: unknown): Data {
     version: 1,
     blocks: arr(r.blocks).map((b) => ({
       id: str(b.id) || uid(), name: str(b.name, 'Exercise'), color: color(b.color),
+      works: parseWorks(b.works) ?? guessWorks(str(b.name)), // blocks from before muscle tags get a guess
       sets: clamp(b.sets, 'sets'), reps: clamp(b.reps, 'reps'), weight: clamp(b.weight, 'weight'), rest: clamp(b.rest, 'rest'),
     })),
     workouts: arr(r.workouts).map((w) => ({
       id: str(w.id) || uid(), name: str(w.name, 'Workout'),
-      parts: arr(w.parts).map((p) => ({
+      parts: fixPairs(arr(w.parts).map((p) => ({
         blockId: str(p.blockId), sets: clamp(p.sets, 'sets'), reps: clamp(p.reps, 'reps'), rest: clamp(p.rest, 'rest'),
-      })),
+        ...(str(p.pair) && { pair: str(p.pair) }),
+      }))),
     })),
     today: {
       name: str(t.name),
       startedAt: typeof t.startedAt === 'number' ? t.startedAt : null,
-      items: arr(t.items).map((i) => ({
+      items: fixPairs(arr(t.items).map((i) => ({
         id: str(i.id) || uid(), blockId: str(i.blockId), name: str(i.name, 'Exercise'), color: color(i.color),
-        rest: clamp(i.rest, 'rest'), sets: arr(i.sets).map((s) => ({ ...set(s), done: s.done === true })),
-      })).filter((i) => i.sets.length),
+        rest: clamp(i.rest, 'rest'), ...(str(i.pair) && { pair: str(i.pair) }),
+        sets: arr(i.sets).map((s) => ({ ...set(s), done: s.done === true })),
+      })).filter((i) => i.sets.length)),
     },
     sessions: arr(r.sessions).map((s) => ({
       id: str(s.id) || uid(), name: str(s.name, 'Workout'), startedAt: num(s.startedAt, 0), endedAt: num(s.endedAt, 0),
       items: arr(s.items).map((i) => ({
-        blockId: str(i.blockId), name: str(i.name, 'Exercise'), color: color(i.color), sets: arr(i.sets).map(set),
+        blockId: str(i.blockId), name: str(i.name, 'Exercise'), color: color(i.color),
+        ...(parseWorks(i.works) && { works: parseWorks(i.works)! }), sets: arr(i.sets).map(set),
       })).filter((i) => i.sets.length),
     })).sort((a, b) => a.startedAt - b.startedAt),
     rest: r.rest && typeof r.rest.endsAt === 'number'
       ? { endsAt: r.rest.endsAt, total: Math.max(1, num(r.rest.total, 60)), label: str(r.rest.label) } : null,
-    settings: { unit: r.settings?.unit === 'kg' ? 'kg' : 'lb', sound: r.settings?.sound !== false },
+    settings: { unit: r.settings?.unit === 'kg' ? 'kg' : 'lb', sound: r.settings?.sound !== false, share: clampShare(r.settings?.share) },
   };
 }

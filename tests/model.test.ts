@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as m from '../src/model';
+import { guessWorks } from '../src/muscles';
 
 const block = (id: string, over: Partial<m.Block> = {}): m.Block =>
-  ({ id, name: id, color: 0, sets: 3, reps: 8, weight: 100, rest: 90, ...over });
+  ({ id, name: id, color: 0, sets: 3, reps: 8, weight: 100, rest: 90, works: { main: null, also: [] }, ...over });
 function setup() {
   const d = m.fresh();
   ['a', 'b', 'c'].forEach((id) => m.saveBlock(d, block(id)));
@@ -17,11 +18,11 @@ describe('stacking', () => {
     m.insertBlock(d, 'b');
     m.insertBlock(d, 'c', 1);
     expect(order(d)).toBe('acb');
-    m.moveItem(d, d.today.items[0].id, 2);
+    m.moveItems(d, [d.today.items[0].id], 2);
     expect(order(d)).toBe('cba');
-    m.moveItem(d, d.today.items[2].id, 0);
+    m.moveItems(d, [d.today.items[2].id], 0);
     expect(order(d)).toBe('acb');
-    m.removeItem(d, d.today.items[1].id);
+    m.removeItems(d, [d.today.items[1].id]);
     expect(order(d)).toBe('ab');
   });
 
@@ -85,6 +86,108 @@ describe('logging', () => {
   });
 });
 
+describe('supersets', () => {
+  const rows = (d: m.Data) => m.units(d.today.items).map((u) => u.map((i) => i.blockId).join('+')).join(' ');
+  function paired() {
+    const d = setup();
+    ['a', 'b', 'c'].forEach((id) => m.insertBlock(d, id));
+    m.pairItems(d, d.today.items[2].id, d.today.items[0].id);
+    return d;
+  }
+  const A = 0;
+
+  it('pairs, moves as one, and splits when a half is pulled out', () => {
+    const d = paired();
+    expect(rows(d)).toBe('a+c b');
+    m.moveItems(d, d.today.items.slice(0, 2).map((i) => i.id), 1);
+    expect(rows(d)).toBe('b a+c');
+    m.insertBlock(d, 'b', 2);
+    expect(rows(d)).toBe('b a+c b');
+    m.moveItems(d, [d.today.items[1].id], 0);
+    expect(rows(d)).toBe('a b c b');
+    expect(d.today.items.some((i) => i.pair)).toBe(false);
+  });
+
+  it('un-pairs on removal', () => {
+    const d = paired();
+    m.removeItems(d, [d.today.items[A].id]);
+    expect(rows(d)).toBe('c b');
+    expect(d.today.items[0].pair).toBeUndefined();
+  });
+
+  it('holds up to five, and loses one without falling apart', () => {
+    const d = m.fresh();
+    [...'abcdef'].forEach((id) => { m.saveBlock(d, block(id)); m.insertBlock(d, id); });
+    const id = (b: string) => d.today.items.find((i) => i.blockId === b)!.id;
+    for (const b of 'bcde') m.pairItems(d, id(b), id('a'));
+    expect(rows(d)).toBe('a+b+c+d+e f');
+    m.pairItems(d, id('f'), id('c'));
+    expect(rows(d)).toBe('a+b+c+d+e f'); // full
+    m.pairItems(d, id('b'), id('a'));
+    expect(rows(d)).toBe('a+c+d+e+b f'); // rejoining its own superset
+    expect(m.parse(JSON.parse(JSON.stringify(d)))).toEqual(d);
+    m.moveItems(d, [id('d')], 1);
+    expect(rows(d)).toBe('a+c+e+b d f');
+    m.pairItems(d, id('a'), id('f'));
+    expect(rows(d)).toBe('c+e+b d f+a');
+  });
+
+  it('rests once per round however many there are', () => {
+    const d = setup();
+    [...'abc'].forEach((x) => m.insertBlock(d, x));
+    const [x, y, z] = d.today.items;
+    m.pairItems(d, y.id, x.id);
+    m.pairItems(d, z.id, x.id);
+    const rests = [x, y, z].map((it) => { it.sets[0].done = true; return m.restAfter(d, it, 0); });
+    expect(rests).toEqual([0, 0, 90]);
+    expect(m.nextSet(d)).toEqual({ item: x, index: 1 });
+  });
+
+  it('alternates exercises and rests only after both, for the longer rest', () => {
+    const d = paired();
+    const [x, y] = d.today.items;
+    y.rest = 120;
+    m.resizeSets(y, 2);
+    const steps: string[] = [];
+    for (let n = m.nextSet(d); n && n.item !== d.today.items[2]; n = m.nextSet(d, n.item)) {
+      n.item.sets[n.index].done = true;
+      steps.push(`${n.item.blockId}${n.index + 1}:${m.restAfter(d, n.item, n.index)}`);
+    }
+    expect(steps).toEqual(['a1:0', 'c1:120', 'a2:0', 'c2:120', 'a3:120']);
+    expect(x.sets.every((s) => s.done)).toBe(true);
+  });
+
+  it('survives saving as a workout, a backup, and deleting one block', () => {
+    const d = paired();
+    m.saveWorkout(d, 'W');
+    expect(m.parse(JSON.parse(JSON.stringify(d)))).toEqual(d);
+    d.today = m.emptyToday();
+    m.insertWorkout(d, d.workouts[0].id);
+    m.insertWorkout(d, d.workouts[0].id);
+    expect(rows(d)).toBe('a+c b a+c b');
+    m.deleteBlock(d, 'c');
+    expect(d.workouts[0].parts.some((p) => p.pair)).toBe(false);
+  });
+});
+
+describe('records', () => {
+  it('needs history and a strictly heavier finished set', () => {
+    const d = setup();
+    const lift = (weight: number, reps = 8) => {
+      d.today.items = [];
+      m.insertBlock(d, 'a');
+      Object.assign(d.today.items[0].sets[0], { weight, reps, done: true });
+      return m.records(d).map((r) => [r.before, r.weight]);
+    };
+    expect(lift(100)).toEqual([]); // first time ever
+    m.finish(d);
+    expect(lift(100, 20)).toEqual([]); // more reps, same weight
+    expect(lift(105)).toEqual([[100, 105]]);
+    d.today.items[0].sets[0].done = false;
+    expect(m.records(d)).toEqual([]);
+  });
+});
+
 describe('progress', () => {
   it('counts week streaks without breaking on an unfinished week', () => {
     const d = m.fresh();
@@ -116,4 +219,77 @@ describe('backup', () => {
     const d = m.parse({ version: 1, blocks: [{ name: 'X', sets: 9999, weight: 'heavy', color: 99 }], sessions: [] });
     expect(d.blocks[0]).toMatchObject({ name: 'X', sets: 12, weight: 0, reps: 1, color: 3 });
   });
+});
+
+describe('muscle map', () => {
+  const now = Date.now();
+  const works = (share: number) => ({ main: 'lowerchest' as const, also: [{ muscle: 'triceps' as const, share }] });
+  function trained() {
+    const d = m.fresh();
+    m.saveBlock(d, block('a', { works: works(0.5) }));
+    const log = (days: number, n: number) => d.sessions.push({
+      id: m.uid(), name: '', startedAt: now - days * 864e5, endedAt: now - days * 864e5,
+      items: [{ blockId: 'a', name: 'a', color: 0, works: works(0.5), sets: Array.from({ length: n }, () => ({ weight: 1, reps: 1 })) }],
+    });
+    log(8, 10);
+    log(6.9, 3);
+    log(1, 2);
+    return d;
+  }
+
+  it('counts seven days: main in full, secondary by its share', () => {
+    const load = m.muscleLoad(trained(), now);
+    expect(load.lowerchest?.sets).toBe(5);
+    expect(load.triceps?.sets).toBe(2.5);
+    expect(load.triceps?.from).toEqual([{ name: 'a', sets: 5, share: 0.5 }]);
+    expect(load.quads).toBeUndefined();
+  });
+
+  it('uses the default from settings for sliders that were never moved', () => {
+    const d = trained();
+    d.blocks[0].works.also = [{ muscle: 'triceps', share: null }, { muscle: 'frontdelts', share: 0.5 }];
+    expect(m.muscleLoad(d, now).triceps?.sets).toBe(5);
+    d.settings.share = 0.8;
+    const load = m.muscleLoad(d, now);
+    expect([load.lowerchest?.sets, load.triceps?.sets, load.frontdelts?.sets]).toEqual([5, 4, 2.5]);
+    const saved = m.parse(JSON.parse(JSON.stringify(d)));
+    expect(saved).toEqual(d);
+    expect(m.parse({ ...saved, settings: { unit: 'lb' } }).settings.share).toBe(1); // saves from before this setting
+  });
+
+  it('includes ticked sets from the workout in progress', () => {
+    const d = trained();
+    m.insertBlock(d, 'a');
+    d.today.items[0].sets[0].done = true;
+    expect(m.muscleLoad(d, now).lowerchest?.sets).toBe(6);
+  });
+
+  it('applies retagging to past workouts, and remembers tags of deleted blocks', () => {
+    const d = trained();
+    m.saveBlock(d, block('a', { works: works(1) }));
+    expect(m.muscleLoad(d, now).triceps?.sets).toBe(5);
+    m.deleteBlock(d, 'a');
+    expect(m.muscleLoad(d, now).triceps?.sets).toBe(2.5);
+  });
+
+  it('guesses tags for blocks saved before tags existed, and cleans bad ones', () => {
+    const old = { id: 'x', name: 'Bench press', sets: 3, reps: 8, weight: 100, rest: 90, color: 0 };
+    const d = m.parse({ version: 1, sessions: [], blocks: [
+      old,
+      { ...old, works: { main: null, also: [] } },
+      { ...old, works: { main: 'lowerchest', also: [{ muscle: 'lowerchest', share: 1 }, { muscle: 'wings' }, { muscle: 'abs', share: 7 }] } },
+    ] });
+    expect(d.blocks[0].works).toEqual(guessWorks('Bench press'));
+    expect(m.parse({ version: 1, sessions: [], blocks: [{ ...old, works: { main: 'chest', also: [] } }] }).blocks[0].works.main).toBe('lowerchest'); // a group that was split up
+    expect(d.blocks[1].works.main).toBeNull(); // cleared on purpose, so no guess
+    expect(d.blocks[2].works.also).toEqual([{ muscle: 'abs', share: 1 }]);
+  });
+
+  it.each([
+    ['Bench press', 'lowerchest'], ['Incline press', 'upperchest'], ['Incline dumbbell fly', 'upperchest'], ['Tricep press', 'triceps'],
+    ['Shoulder press', 'frontdelts'], ['Front raise', 'frontdelts'], ['Lateral raise', 'sidedelts'], ['Shoulder raise', 'sidedelts'],
+    ['Rear delt fly', 'reardelts'], ['Face pull', 'reardelts'], ['Upright row', 'sidedelts'],
+    ['Shrug', 'traps'], ['Barbell row', 'midback'], ['Lat pulldown', 'lats'], ['Pull-up', 'lats'], ['Back extension', 'lowerback'],
+    ['Leg press', 'quads'], ['Leg curl', 'hamstrings'], ['Hammer curl', 'biceps'], ['Hanging leg raise', 'abs'], ['Russian twist', 'obliques'], ['Mystery', null],
+  ])('guesses %s', (name, main) => expect(guessWorks(name).main).toBe(main));
 });

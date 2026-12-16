@@ -25,5 +25,6 @@ function tone(freq: number, dur: number, type: OscillatorType, vol: number, dela
 export const sfx = {
   snap: () => { tone(190, 0.05, 'square', 0.05); tone(420, 0.04, 'triangle', 0.08, 0.025); },
   done: () => tone(660, 0.09, 'triangle', 0.1),
+  record: () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, i === 4 ? 0.5 : 0.16, 'triangle', 0.2, i * 0.09)),
   restOver: () => [0, 0.18, 0.36].forEach((d, i) => tone(i === 2 ? 1175 : 880, i === 2 ? 0.35 : 0.12, 'triangle', 0.3, d)),
 };

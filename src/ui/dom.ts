@@ -44,12 +44,13 @@ export function confirmSheet(title: string, text: string, action: string, run: (
 }
 
 let toastTimer = 0;
-export function toast(text: string) {
+export function toast(text: string, undo?: () => void) {
   document.querySelector('.toast')?.remove();
-  const t = h('div', { class: 'toast', role: 'status' }, text);
+  const t = h('div', { class: undo ? 'toast undo' : 'toast', role: 'status' }, text,
+    undo && h('button', { onclick: () => { t.remove(); undo(); } }, 'Undo'));
   document.body.append(t);
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => t.remove(), 2600);
+  toastTimer = window.setTimeout(() => t.remove(), undo ? 8000 : 2600);
 }
 
 export function readNumber(v: string): number | null {
