@@ -329,3 +329,10 @@ main h2::before, .sheet h2::before { content: ''; display: inline-block; width: 
 .sort button { padding: 0 6px; min-height: 44px; }
 .sort-note { margin: 8px 2px 0; font-size: 14px; }
 .used { flex: none; min-width: 34px; padding: 0 9px; border-radius: 15px; background: rgb(0 0 0 / 0.16); font-size: 16px; font-weight: 750; line-height: 30px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* ---------- old exercise reminder ---------- */
+.remind { margin-bottom: 12px; padding: 12px 14px; border-left: 8px solid var(--c); border-radius: 5px; background: var(--panel); }
+.remind b { font-size: 17px; }
+.remind p { margin: 2px 0 10px; font-size: 14.5px; }
+.remind .btn { flex: 1; min-height: 44px; }
+.remind .add { color: var(--pink-ink); }

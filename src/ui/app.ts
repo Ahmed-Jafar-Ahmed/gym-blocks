@@ -104,6 +104,8 @@ export class App {
         h('span', {}, data.blocks.length ? 'Pull a block up from the tray, or tap it.' : 'Make your first block below.')));
     }
     const out: Node[] = [];
+    const old = this.reminder();
+    if (old) out.push(old);
     if (live) out.push(h('div', { class: 'meter', role: 'progressbar', 'aria-valuenow': done, 'aria-valuemax': total, 'aria-label': 'Sets done' },
       h('i', { '--p': total ? done / total : 0 }), h('span', {}, `${done} of ${plural(total, 'set')}`)));
     out.push(stack);
@@ -115,6 +117,22 @@ export class App {
         h('button', { class: 'btn primary grow', onclick: () => this.start() }, 'Start workout')));
     }
     return out;
+  }
+
+  /** Now and then, an exercise you used to do regularly and then dropped. */
+  private reminder() {
+    const shown = data.resurfaced.length;
+    const old = m.resurface(data);
+    if (data.resurfaced.length !== shown || old) save(); // remember it was shown
+    if (!old) return null;
+    const { block } = old;
+    const close = () => { m.closeReminder(data); };
+    return h('section', { class: 'remind', '--c': m.COLORS[block.color], 'aria-label': 'Exercise you used to do' },
+      h('b', {}, `Bring back ${block.name}?`),
+      h('p', { class: 'muted' }, `You used to do it most weeks. Last time was ${Math.floor((Date.now() - old.last) / (7 * 864e5))} weeks ago.`),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: () => { close(); this.commit(); } }, 'Not now'),
+        h('button', { class: 'btn small add', onclick: () => { close(); m.insertBlock(data, block.id); sfx.snap(); this.commit(); } }, 'Add to today')));
   }
 
   /** One row of the stack: a single block, or up to five together as a superset. */
@@ -673,6 +691,8 @@ export class App {
         seg('Weight unit', [['lb', set.unit === 'lb', () => { set.unit = 'lb'; }], ['kg', set.unit === 'kg', () => { set.unit = 'kg'; }]]),
         h('p', { class: 'muted' }, 'Changes the label only. Numbers you already entered are not converted.'),
         seg('Sound', [['On', set.sound, () => { set.sound = true; }], ['Off', !set.sound, () => { set.sound = false; }]]),
+        seg('Old exercises', [['On', set.resurface, () => { set.resurface = true; }], ['Off', !set.resurface, () => { set.resurface = false; }]]),
+        h('p', { class: 'muted' }, 'Now and then, Today suggests one you did for weeks and then dropped. Once a week at most.'),
         h('h2', {}, 'Secondary muscles'),
         share,
         h('p', { class: 'muted' }, 'How much of each set they get on the muscle map by default. Sliders you set yourself on a block stay as they are.'),

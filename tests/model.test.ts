@@ -343,3 +343,45 @@ describe('sorting blocks', () => {
     expect(m.parse({ ...x, settings: { sort: 'huh' } }).settings.sort).toBe('used');
   });
 });
+
+describe('resurfacing old exercises', () => {
+  const D = 864e5, t0 = new Date(2026, 0, 5, 18).getTime();
+  /** Trains twice a week; `plan(week)` says what was done. */
+  const history = (weeks: number, plan: (week: number) => string[]) => m.parse({
+    version: 1, blocks: ['Bench', 'Incline', 'Dips'].map((name) => ({ id: name, name })),
+    sessions: Array.from({ length: weeks * 2 }, (_, i) => ({ id: `${i}`, name: '', startedAt: t0 + i * 3.5 * D, endedAt: t0 + i * 3.5 * D,
+      items: plan(i >> 1).map((blockId) => ({ blockId, name: blockId, color: 0, sets: [{ weight: 1, reps: 1 }] })) })),
+  });
+  const names = (d: m.Data, now: number) => m.dropped(d, now).map((x) => x.block.name);
+  const end = (weeks: number) => t0 + weeks * 7 * D;
+
+  it('finds what was regular for weeks and then dropped', () => {
+    const d = history(12, (w) => (w < 6 ? ['Bench', 'Incline'] : ['Bench']));
+    expect(names(d, end(12))).toEqual(['Incline']);
+    expect(names(history(8, (w) => (w < 6 ? ['Bench', 'Incline'] : ['Bench'])), end(8))).toEqual([]); // only two weeks ago
+  });
+  it('ignores things only tried a few times, and time off from the gym', () => {
+    expect(names(history(12, (w) => (w < 3 ? ['Bench', 'Dips'] : ['Bench'])), end(12))).toEqual([]);
+    expect(names(history(6, () => ['Bench', 'Incline']), end(14))).toEqual([]);
+  });
+  it('never repeats day after day', () => {
+    const d = history(16, (w) => (w < 6 ? ['Bench', 'Incline', 'Dips'] : ['Bench']));
+    const seen: [number, string][] = [];
+    for (let day = 0; day < 90; day++) {
+      const r = m.resurface(d, end(16) + day * D);
+      if (r) seen.push([day, r.block.name]);
+    }
+    expect(seen).toEqual([[0, 'Incline'], [7, 'Dips'], [60, 'Incline'], [67, 'Dips']]);
+  });
+  it('stays for the day until closed, and can be turned off', () => {
+    const d = history(12, (w) => (w < 6 ? ['Bench', 'Incline'] : ['Bench']));
+    const now = end(12);
+    expect(m.resurface(d, now)?.block.name).toBe('Incline');
+    const saved = m.parse(JSON.parse(JSON.stringify(d)));
+    expect(m.resurface(saved, now + 60000)?.block.name).toBe('Incline');
+    m.closeReminder(saved);
+    expect(m.resurface(saved, now + 120000)).toBeNull();
+    d.settings.resurface = false;
+    expect(m.resurface(d, now)).toBeNull();
+  });
+});

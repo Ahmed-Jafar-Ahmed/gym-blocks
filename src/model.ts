@@ -54,7 +54,8 @@ export interface Data {
   today: Today;
   sessions: Session[]; // oldest first
   rest: { endsAt: number; total: number; label: string } | null;
-  settings: { unit: 'kg' | 'lb'; sound: boolean; share: number; sort: Sort }; // share: default credit for secondary muscles
+  settings: { unit: 'kg' | 'lb'; sound: boolean; share: number; sort: Sort; resurface: boolean }; // share: default credit for secondary muscles
+  resurfaced: { blockId: string; at: number; closed: boolean }[]; // reminders already shown, so they don't repeat
 }
 
 export const COLORS = ['#ff7a6b', '#ffa94d', '#ffd43b', '#69db7c', '#3bc9db', '#74a7ff', '#b197fc', '#f783ac'];
@@ -71,7 +72,8 @@ export function emptyToday(): Today {
 export function fresh(): Data {
   return {
     version: 1, blocks: [], workouts: [], today: emptyToday(), sessions: [], rest: null,
-    settings: { unit: 'lb', sound: true, share: 1, sort: 'used' },
+    settings: { unit: 'lb', sound: true, share: 1, sort: 'used', resurface: true },
+    resurfaced: [],
   };
 }
 
@@ -270,6 +272,46 @@ export function sortedBlocks(d: Data, now = Date.now()): Block[] {
     || a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
 }
 
+const DAY = 864e5;
+/** Resurfacing: an exercise done in 4 of 6 weeks, then left out for 3 weeks or more while you kept training. */
+const HABIT = { weeks: 4, of: 6, gone: 21 * DAY, workoutsSince: 3 };
+/** One reminder a week at most, and the same exercise not again for two months. */
+const REMIND = { every: 7 * DAY, same: 60 * DAY };
+
+export interface Dropped { block: Block; last: number; times: number }
+export function dropped(d: Data, now = Date.now()): Dropped[] {
+  return d.blocks.flatMap((block) => {
+    const days = d.sessions.filter((s) => s.items.some((i) => i.blockId === block.id)).map((s) => s.endedAt);
+    if (days.length < HABIT.weeks) return [];
+    const last = Math.max(...days);
+    if (now - last < HABIT.gone || d.today.items.some((i) => i.blockId === block.id)) return [];
+    // Time off from the gym isn't dropping an exercise.
+    if (d.sessions.filter((s) => s.endedAt > last).length < HABIT.workoutsSince) return [];
+    const habit = days.some((end) => {
+      const weeks = days.map((t) => Math.floor((end - t) / (7 * DAY))).filter((w) => w >= 0 && w < HABIT.of);
+      return new Set(weeks).size >= HABIT.weeks;
+    });
+    return habit ? [{ block, last, times: days.length }] : [];
+  }).sort((a, b) => b.times - a.times);
+}
+
+/** The reminder to show right now, if any. Once picked it stays for that day, then rests. */
+export function resurface(d: Data, now = Date.now()): Dropped | null {
+  if (!d.settings.resurface || d.today.startedAt !== null) return null;
+  const found = dropped(d, now);
+  const day = new Date(now).toDateString();
+  const todays = d.resurfaced.find((r) => new Date(r.at).toDateString() === day);
+  if (todays) return todays.closed ? null : found.find((f) => f.block.id === todays.blockId) ?? null;
+  if (d.resurfaced.some((r) => now - r.at < REMIND.every)) return null;
+  const pick = found.find((f) => !d.resurfaced.some((r) => r.blockId === f.block.id && now - r.at < REMIND.same));
+  if (!pick) return null;
+  d.resurfaced = [...d.resurfaced.filter((r) => now - r.at < REMIND.same), { blockId: pick.block.id, at: now, closed: false }];
+  return pick;
+}
+export function closeReminder(d: Data) {
+  for (const r of d.resurfaced) r.closed = true;
+}
+
 export function deleteBlock(d: Data, id: string) {
   d.blocks = d.blocks.filter((b) => b.id !== id);
   for (const w of d.workouts) w.parts = fixPairs(w.parts.filter((p) => p.blockId !== id));
@@ -427,6 +469,7 @@ export function parse(raw: unknown): Data {
     })).sort((a, b) => a.startedAt - b.startedAt),
     rest: r.rest && typeof r.rest.endsAt === 'number'
       ? { endsAt: r.rest.endsAt, total: Math.max(1, num(r.rest.total, 60)), label: str(r.rest.label) } : null,
-    settings: { unit: r.settings?.unit === 'kg' ? 'kg' : 'lb', sound: r.settings?.sound !== false, share: clampShare(r.settings?.share), sort: SORTS.includes(r.settings?.sort) ? r.settings.sort : 'used' },
+    settings: { unit: r.settings?.unit === 'kg' ? 'kg' : 'lb', sound: r.settings?.sound !== false, share: clampShare(r.settings?.share), sort: SORTS.includes(r.settings?.sort) ? r.settings.sort : 'used', resurface: r.settings?.resurface !== false },
+    resurfaced: arr(r.resurfaced).map((x) => ({ blockId: str(x.blockId), at: num(x.at, 0), closed: x.closed === true })),
   };
 }

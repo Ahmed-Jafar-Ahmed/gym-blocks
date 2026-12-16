@@ -7,9 +7,10 @@ A personal gym tracker for iPhone. Each exercise is a block. Stack blocks into t
 - **Today**: pull blocks up from the tray (or tap them). Reorder with the grip, or press and hold a block. Swipe one left to delete it, or drop it on the tray. Pause over another block to snap beside it as a **superset** of up to five; drag a block out to remove it, or use the bar underneath to move the whole thing. **Save** turns the stack into a workout block you can drop in whole.
 - **Say it**: say or type a list ("bench press, tricep press and shoulder raise") or a saved workout ("today is push"). It replaces today's stack unless you start with "add". You check a preview first and can take things off it, it offers to create exercises you don't have, and there's an Undo.
 - **Start workout**: tick off sets. Each tick starts that block's rest timer, with −15, +15 and Skip. Changing a set's weight or reps carries to the sets after it. Supersets alternate between exercises and rest only once the round is done, for the longest of their rests. Lifting heavier than in any past workout sets off a celebration.
+- **Old exercises**: Today now and then suggests one you did in at least 4 of 6 weeks and then left out for 3 weeks or more while still training. One suggestion a week at most, and the same exercise not again for two months. Settings turns it off.
 - **Blocks**: make and edit exercises (sets, reps, weight, rest, color) and saved workouts. Sort them by most used (workouts in the last 30 days), newest or A–Z. Weight 0 means bodyweight.
 - **Progress**: heaviest set over time per exercise, weekly streak, full history. The muscle map counts sets per muscle over the last 7 days: the main muscle gets every set in full, the others get the share set with their slider, or the default from Settings if it was never moved. Retagging a block also updates past workouts.
-- **Settings** (gear): lb or kg label, sound, backup export and import.
+- **Settings** (gear): lb or kg label, sound, old exercise suggestions, default share for secondary muscles, backup export and import.
 
 ## Run it
 
