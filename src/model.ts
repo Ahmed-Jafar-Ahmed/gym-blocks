@@ -54,7 +54,7 @@ export interface Data {
   today: Today;
   sessions: Session[]; // oldest first
   rest: { endsAt: number; total: number; label: string } | null;
-  settings: { unit: 'kg' | 'lb'; sound: boolean; share: number }; // share: default credit for secondary muscles
+  settings: { unit: 'kg' | 'lb'; sound: boolean; share: number; sort: Sort }; // share: default credit for secondary muscles
 }
 
 export const COLORS = ['#ff7a6b', '#ffa94d', '#ffd43b', '#69db7c', '#3bc9db', '#74a7ff', '#b197fc', '#f783ac'];
@@ -62,13 +62,16 @@ export const LIMITS = { sets: [1, 12], reps: [1, 200], weight: [0, 2000], rest: 
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+export const SORTS = ['used', 'newest', 'az'] as const;
+export type Sort = typeof SORTS[number];
+
 export function emptyToday(): Today {
   return { name: '', startedAt: null, items: [] };
 }
 export function fresh(): Data {
   return {
     version: 1, blocks: [], workouts: [], today: emptyToday(), sessions: [], rest: null,
-    settings: { unit: 'lb', sound: true, share: 1 },
+    settings: { unit: 'lb', sound: true, share: 1, sort: 'used' },
   };
 }
 
@@ -131,10 +134,11 @@ export function insertBlock(d: Data, blockId: string, at?: number): Item | null 
 }
 
 /** Drops a whole saved workout in. Parts whose block was deleted are skipped. */
-export function insertWorkout(d: Data, workoutId: string, at?: number) {
+/** `without` lists positions in the workout to leave out. */
+export function insertWorkout(d: Data, workoutId: string, at?: number, without: number[] = []) {
   const w = d.workouts.find((x) => x.id === workoutId);
   if (!w) return;
-  const items = units(w.parts).flatMap((u) => {
+  const items = units(w.parts.filter((_, i) => !without.includes(i))).flatMap((u) => {
     const pair = u.length > 1 ? uid() : undefined;
     return u.flatMap((p) => {
       const b = d.blocks.find((x) => x.id === p.blockId);
@@ -167,6 +171,17 @@ export function splitPair(d: Data, it: Item) {
 export function removeItems(d: Data, ids: string[]) {
   take(d, ids);
   if (!d.today.items.length && d.today.startedAt === null) d.today.name = '';
+}
+
+/** Puts back what was removed since `before`, keeping sets ticked and blocks added in the meantime. */
+export function undoRemove(d: Data, before: Today) {
+  const now = d.today;
+  if (before.startedAt !== null && now.startedAt !== before.startedAt) return; // that workout is over
+  const items = before.items.map((b) => {
+    const cur = now.items.find((i) => i.id === b.id);
+    return cur ? { ...cur, pair: b.pair } : b;
+  });
+  d.today = { ...now, name: now.name || before.name, items: [...items, ...now.items.filter((i) => !before.items.some((b) => b.id === i.id))] };
 }
 
 /** The next set to do, starting from `from`'s row. Supersets go round all their exercises. */
@@ -234,6 +249,25 @@ export function saveBlock(d: Data, b: Block) {
   if (i < 0) d.blocks.push(b);
   else d.blocks[i] = b;
   for (const it of d.today.items) if (it.blockId === b.id) Object.assign(it, { name: b.name, color: b.color });
+}
+
+/** How many workouts in the last 30 days had each block in them. */
+export const USED_DAYS = 30;
+export function timesUsed(d: Data, now = Date.now()): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const s of d.sessions) {
+    if (s.endedAt <= now - USED_DAYS * 864e5) continue;
+    for (const id of new Set(s.items.map((i) => i.blockId))) out.set(id, (out.get(id) ?? 0) + 1);
+  }
+  return out;
+}
+
+/** Blocks in the chosen order. Equally used ones go alphabetically. `d.blocks` itself is oldest first. */
+export function sortedBlocks(d: Data, now = Date.now()): Block[] {
+  if (d.settings.sort === 'newest') return [...d.blocks].reverse();
+  const used = d.settings.sort === 'used' ? timesUsed(d, now) : new Map<string, number>();
+  return [...d.blocks].sort((a, b) => (used.get(b.id) ?? 0) - (used.get(a.id) ?? 0)
+    || a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
 }
 
 export function deleteBlock(d: Data, id: string) {
@@ -393,6 +427,6 @@ export function parse(raw: unknown): Data {
     })).sort((a, b) => a.startedAt - b.startedAt),
     rest: r.rest && typeof r.rest.endsAt === 'number'
       ? { endsAt: r.rest.endsAt, total: Math.max(1, num(r.rest.total, 60)), label: str(r.rest.label) } : null,
-    settings: { unit: r.settings?.unit === 'kg' ? 'kg' : 'lb', sound: r.settings?.sound !== false, share: clampShare(r.settings?.share) },
+    settings: { unit: r.settings?.unit === 'kg' ? 'kg' : 'lb', sound: r.settings?.sound !== false, share: clampShare(r.settings?.share), sort: SORTS.includes(r.settings?.sort) ? r.settings.sort : 'used' },
   };
 }

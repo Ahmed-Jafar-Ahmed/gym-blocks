@@ -134,6 +134,7 @@ export class App {
     const pair = () => h('div', { class: 'halves', 'data-n': u.length, '--c': m.COLORS[u[0].color] }, ...u.map((it) => this.brick(it, it.sets.length, `${it.sets.length} sets`)));
     queueMicrotask(() => draggable(el, el.parentElement!, {
       from: 'stack', ghost: pair, zone: () => this.zone(), canPair: false, onDrop: (d) => this.drop(u.map((it) => it.id), d),
+      swipe: { name: 'superset', onDelete: () => this.remove(u.map((it) => it.id)) },
     }));
     return el;
   }
@@ -168,13 +169,29 @@ export class App {
       canPair: true,
       onSnap: sfx.snap,
       onDrop: (d) => this.drop([it.id], d),
+      swipe: { name: it.name, onDelete: () => this.remove([it.id]) },
     });
     return el;
   }
 
+  private remove(ids: string[]) {
+    const before = structuredClone(data.today);
+    const out = data.today.items.filter((i) => ids.includes(i.id));
+    if (!out.length) return;
+    m.removeItems(data, ids);
+    const next = data.today.startedAt !== null ? m.nextSet(data) : null;
+    if (ids.includes(this.openId ?? '')) this.openId = next?.item.id ?? null;
+    if (data.rest && out.some((i) => data.rest!.label.startsWith(`Next: ${i.name}, set`))) {
+      if (next) data.rest.label = `Next: ${next.item.name}, set ${next.index + 1}`;
+      else data.rest = null;
+    }
+    this.commit();
+    toast(out.length > 1 ? 'Superset removed' : `${out[0].name} removed`, () => { m.undoRemove(data, before); this.commit(); });
+  }
+
   private drop(ids: string[], d: Drop) {
-    if (d.kind === 'tray') m.removeItems(data, ids);
-    else if (d.kind === 'row') m.moveItems(data, ids, d.index);
+    if (d.kind === 'tray') return this.remove(ids);
+    if (d.kind === 'row') m.moveItems(data, ids, d.index);
     else m.pairItems(data, ids[0], d.targetId);
     sfx.snap();
     this.commit();
@@ -323,7 +340,7 @@ export class App {
         h('button', { class: 'btn', onclick: () => { this.shift(it, -1); close(); } }, 'Move up'),
         h('button', { class: 'btn', onclick: () => { this.shift(it, 1); close(); } }, 'Move down')),
       h('div', { class: 'row' },
-        h('button', { class: 'btn danger', onclick: () => { m.removeItems(data, [it.id]); close(); } }, 'Remove'),
+        h('button', { class: 'btn danger', onclick: () => { close(); this.remove([it.id]); } }, 'Remove'),
         h('button', { class: 'btn primary', onclick: close }, 'Done')),
     ]);
     d.addEventListener('close', () => this.commit());
@@ -387,7 +404,7 @@ export class App {
     const made: string[] = [];
     if (mode === 'replace') data.today = m.emptyToday();
     for (const x of items) {
-      if (x.kind === 'workout') m.insertWorkout(data, x.id);
+      if (x.kind === 'workout') m.insertWorkout(data, x.id, undefined, x.without);
       else if (x.kind === 'block') m.insertBlock(data, x.id);
       else {
         m.saveBlock(data, x.block);
@@ -507,8 +524,17 @@ export class App {
           this.commit();
         } }, 'Add six common lifts')));
     }
-    out.push(h('div', { class: 'shelf' }, ...data.blocks.map((b) => {
-      const el = this.brick(b, b.sets, this.blockSub(b));
+    const set = data.settings;
+    if (data.blocks.length > 1) {
+      const names: Record<m.Sort, string> = { used: 'Most used', newest: 'Newest', az: 'A–Z' };
+      out.push(h('div', { class: 'seg sort', role: 'group', 'aria-label': 'Sort blocks' }, ...m.SORTS.map((k) =>
+        h('button', { 'aria-pressed': set.sort === k, onclick: () => { set.sort = k; this.commit(); } }, names[k]))));
+      if (set.sort === 'used') out.push(h('p', { class: 'muted sort-note' }, `Workouts each one was in, last ${m.USED_DAYS} days`));
+    }
+    const used = set.sort === 'used' ? m.timesUsed(data) : null;
+    out.push(h('div', { class: 'shelf' }, ...m.sortedBlocks(data).map((b) => {
+      const n = used?.get(b.id);
+      const el = this.brick(b, b.sets, this.blockSub(b), ...(n ? [h('span', { class: 'used', 'aria-label': plural(n, 'workout') }, String(n))] : []));
       return h('button', { class: 'plain', 'aria-label': `Edit ${b.name}`, onclick: () => this.blockSheet(b) }, el);
     })));
     if (data.workouts.length) {

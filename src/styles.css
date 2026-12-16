@@ -267,7 +267,12 @@ textarea.text { font-family: inherit; height: auto; overflow: hidden; min-height
 .heard-row.ask { outline: 2px solid var(--orange); }
 .answers { display: flex; flex-wrap: wrap; gap: 8px; }
 .answers .btn { background: var(--bg); }
-.heard-row.skipped { opacity: 0.6; }
+.pick, .parts li { display: flex; align-items: center; gap: 6px; }
+.pick select { flex: 1; min-width: 0; }
+.pick .icon, .parts .icon { flex: none; font-size: 16px; }
+.parts { margin: 0; padding: 0 0 0 14px; list-style: none; }
+.parts li { justify-content: space-between; border-top: 1px solid var(--line); }
+.back { margin-bottom: 10px; }
 .heard-row .stepper button { background: var(--bg); }
 .heard-row .field select { width: 160px; }
 .sheet-body > div > .seg { margin-bottom: 10px; }
@@ -307,3 +312,20 @@ main.today {
 main h2::before, .sheet h2::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 9px; border-radius: 3px; background: var(--blue); vertical-align: 1px; }
 .sheet h2::before { background: var(--pink); }
 .round-no { color: var(--blue-ink); }
+
+/* ---------- swipe to delete ---------- */
+.stack .face, .strap { touch-action: pan-y; }
+.swiping { position: relative; }
+.swiping > .face, .swiping > .studs, .swiping > .halves, .swiping > .strap { transform: translateX(var(--slide, 0)); transition: transform 0.18s ease-out; }
+.halves > .swiping { clip-path: inset(-10px 0 0); } /* slides out of its own cell, not over its partner */
+.swipe-del {
+  position: absolute; top: 0; right: 0; width: max(0px, calc(-1 * var(--slide, 0px) - 4px)); overflow: hidden; white-space: nowrap;
+  border-radius: 5px; background: #d92d34; color: #fff; font-size: 16px; font-weight: 750; transition: width 0.18s ease-out;
+}
+.swipe-del.full { background: #ff3b42; font-size: 19px; color: #16080a; }
+.held > * { transition: none !important; }
+
+/* ---------- sorting blocks ---------- */
+.sort button { padding: 0 6px; min-height: 44px; }
+.sort-note { margin: 8px 2px 0; font-size: 14px; }
+.used { flex: none; min-width: 34px; padding: 0 9px; border-radius: 15px; background: rgb(0 0 0 / 0.16); font-size: 16px; font-weight: 750; line-height: 30px; text-align: center; font-variant-numeric: tabular-nums; }

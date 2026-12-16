@@ -2,9 +2,11 @@
  * Touch-first drag and drop for blocks.
  * - Tray blocks: pull up to grab (sideways still scrolls the tray).
  * - Stacked blocks: drag the grip, or press and hold anywhere on the block.
+ * - Stacked blocks also swipe left to delete, from anywhere on them including the grip.
  * - Pause over the middle of a block or superset to snap in beside it.
  */
 import { MAX_SUPERSET } from '../model';
+import { closeSwipe, isOpen, swipe } from './swipe';
 
 export type Drop = { kind: 'row'; index: number } | { kind: 'pair'; targetId: string } | { kind: 'tray' };
 export interface DropZone {
@@ -19,11 +21,19 @@ interface Options {
   canPair: boolean;
   onSnap?: () => void; // clicked into place beside another block, before letting go
   onDrop: (drop: Drop) => void;
+  swipe?: { name: string; onDelete: () => void };
 }
 
 let dragging = false;
 // iOS decides to scroll on touchmove, so once a block is held that has to be blocked here.
 document.addEventListener('touchmove', (e) => { if (dragging && e.cancelable) e.preventDefault(); }, { passive: false });
+
+/** The browser may send a click after a drag; swallow it so it doesn't also tap the block. */
+function eatClick() {
+  const eat = (c: Event) => { c.stopPropagation(); c.preventDefault(); };
+  window.addEventListener('click', eat, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener('click', eat, true), 50);
+}
 
 const HOLD_MS = 260;
 const PAIR_MS = 380;
@@ -46,6 +56,14 @@ export function draggable(handle: HTMLElement, source: HTMLElement, opt: Options
     const move = (m: PointerEvent) => {
       if (m.pointerId !== pointerId) return;
       const dx = Math.abs(m.clientX - x0), dy = Math.abs(m.clientY - y0);
+      const left = m.clientX < x0;
+      if (opt.swipe && dx > 6 && dx > dy * 1.4 && (left || isOpen(source))) {
+        stop();
+        dragging = true;
+        swipe(source, opt.swipe.name, pointerId, m.clientX, opt.swipe.onDelete, () => { dragging = false; eatClick(); });
+        return;
+      }
+      if (opt.swipe && dx + dy <= 8) return; // too early to tell a swipe from a drag
       if (!touch || grip) { if (dx + dy > 5) go(m.clientX, m.clientY); }
       else if (opt.from === 'tray') { if (dy > 8 && dy > dx) go(m.clientX, m.clientY); }
       else if (dx + dy > 10) stop(); // a scroll, not a hold
@@ -60,6 +78,7 @@ export function draggable(handle: HTMLElement, source: HTMLElement, opt: Options
 function begin(source: HTMLElement, opt: Options, pointerId: number, x: number, y: number) {
   const zone = opt.zone();
   if (!zone) return;
+  closeSwipe();
   const { stack, scroller, tray } = zone;
   const x0 = x, y0 = y;
   dragging = true;
@@ -214,10 +233,7 @@ function begin(source: HTMLElement, opt: Options, pointerId: number, x: number, 
     source.classList.remove('lifted');
     document.body.classList.remove('is-dragging');
     dragging = false;
-    // The browser may send a click after the drop; swallow it so it doesn't also tap the block.
-    const eat = (c: Event) => { c.stopPropagation(); c.preventDefault(); };
-    window.addEventListener('click', eat, { capture: true, once: true });
-    setTimeout(() => window.removeEventListener('click', eat, true), 50);
+    eatClick();
     if (e.type === 'pointerup' && moved && drop) opt.onDrop(drop);
   };
   window.addEventListener('pointermove', move);

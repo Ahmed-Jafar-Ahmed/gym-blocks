@@ -292,4 +292,54 @@ describe('muscle map', () => {
     ['Shrug', 'traps'], ['Barbell row', 'midback'], ['Lat pulldown', 'lats'], ['Pull-up', 'lats'], ['Back extension', 'lowerback'],
     ['Leg press', 'quads'], ['Leg curl', 'hamstrings'], ['Hammer curl', 'biceps'], ['Hanging leg raise', 'abs'], ['Russian twist', 'obliques'], ['Mystery', null],
   ])('guesses %s', (name, main) => expect(guessWorks(name).main).toBe(main));
+
+  it('leaves chosen exercises out of a saved workout', () => {
+    const d = m.parse({ version: 1, sessions: [], blocks: ['A', 'B', 'C'].map((name) => ({ id: name, name })), workouts: [{ id: 'w', name: 'W', parts: ['A', 'B', 'C'].map((blockId) => ({ blockId, sets: 3, reps: 8, rest: 60, ...(blockId !== 'C' && { pair: 'q' }) })) }] });
+    m.insertWorkout(d, 'w', undefined, [1]);
+    expect(d.today.items.map((i) => [i.blockId, i.pair])).toEqual([['A', undefined], ['C', undefined]]);
+    expect(d.workouts[0].parts).toHaveLength(3); // the saved one is untouched
+  });
+
+  it('puts a removed block back without losing what happened since', () => {
+    const d = m.parse({ version: 1, sessions: [], blocks: ['A', 'B', 'C'].map((name) => ({ id: name, name })) });
+    const [a, b] = ['A', 'B'].map((id) => m.insertBlock(d, id)!);
+    m.pairItems(d, b.id, a.id);
+    d.today.startedAt = 1;
+    const before = structuredClone(d.today);
+    m.removeItems(d, [a.id]);
+    d.today.items[0].sets[0].done = true;
+    m.insertBlock(d, 'C');
+    m.undoRemove(d, before);
+    expect(d.today.items.map((i) => i.blockId)).toEqual(['A', 'B', 'C']);
+    expect(d.today.items[1].sets[0].done).toBe(true);
+    expect(m.units(d.today.items).map((u) => u.length)).toEqual([2, 1]);
+    d.today = m.emptyToday();
+    m.undoRemove(d, before);
+    expect(d.today.items).toEqual([]); // the workout was finished in the meantime
+  });
+});
+
+describe('sorting blocks', () => {
+  const now = 100 * 864e5;
+  const ses = (daysAgo: number, ...ids: string[]) => ({ id: `${daysAgo}`, name: '', startedAt: now - daysAgo * 864e5 - 1, endedAt: now - daysAgo * 864e5,
+    items: ids.map((blockId) => ({ blockId, name: blockId, color: 0, sets: [{ weight: 1, reps: 1 }, { weight: 1, reps: 1 }] })) });
+  const d = () => m.parse({ version: 1, blocks: ['squat', 'Bench', 'Row', 'Curl'].map((name) => ({ id: name, name })),
+    sessions: [ses(60, 'Curl'), ses(50, 'Curl'), ses(40, 'Curl'), ses(9, 'Row', 'Row'), ses(5, 'squat'), ses(2, 'squat', 'Bench')] });
+  const order = (sort: m.Sort) => { const x = d(); x.settings.sort = sort; return m.sortedBlocks(x, now).map((b) => b.name); };
+
+  it('counts workouts in the last 30 days, not sets', () => {
+    expect(Object.fromEntries(m.timesUsed(d(), now))).toEqual({ Row: 1, squat: 2, Bench: 1 });
+    expect(order('used')).toEqual(['squat', 'Bench', 'Row', 'Curl']);
+  });
+  it('sorts by newest and by name', () => {
+    expect(order('newest')).toEqual(['Curl', 'Row', 'Bench', 'squat']);
+    expect(order('az')).toEqual(['Bench', 'Curl', 'Row', 'squat']);
+  });
+  it('remembers the choice and ignores unknown ones', () => {
+    const x = d();
+    expect(x.settings.sort).toBe('used');
+    x.settings.sort = 'az';
+    expect(m.parse(JSON.parse(JSON.stringify(x))).settings.sort).toBe('az');
+    expect(m.parse({ ...x, settings: { sort: 'huh' } }).settings.sort).toBe('used');
+  });
 });

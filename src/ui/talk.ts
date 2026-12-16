@@ -13,15 +13,17 @@ export function micIcon(): Node {
 }
 
 /** A block to add: one that exists, a saved workout, or a new one with its details. */
-export type Spoken = { kind: 'block'; id: string } | { kind: 'workout'; id: string } | { kind: 'new'; block: m.Block };
+export type Spoken = { kind: 'block'; id: string } | { kind: 'workout'; id: string; without: number[] } | { kind: 'new'; block: m.Block };
 
-interface Row { pick: Pick; choice: Choice | null | 'skip'; draft: m.Block }
+/** `cut` holds the exercises taken out of a saved workout, by position. */
+interface Row { pick: Pick; choice: Choice | null; draft: m.Block; cut: number[]; gone: boolean }
 
 /** Say or type a workout, check the preview, then confirm. Nothing changes until then. */
 export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items: Spoken[]) => void) {
   let rows: Row[] = [];
   let mode: 'replace' | 'add' = 'replace';
   let rec: any = null;
+  let removed: { row: Row; name: string; back: () => void } | null = null;
   const hasStack = data.today.items.length > 0;
 
   const status = h('p', { class: 'muted', role: 'status' });
@@ -37,10 +39,17 @@ export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items:
     fit();
     const heard = understand(box.value, data.blocks, data.workouts);
     mode = live ? 'add' : heard.mode;
+    // Lines that still say the same thing keep what you changed on them, including being removed.
+    const old = rows;
     rows = [];
     for (const pick of heard.picks) {
+      const same = old.findIndex((r) => r.pick.said === pick.said);
+      if (same >= 0) {
+        rows.push(...old.splice(same, 1));
+        continue;
+      }
       const named = pick.options.find((o) => o.kind === 'new')?.name ?? pick.said[0].toUpperCase() + pick.said.slice(1);
-      rows.push({ pick, choice: pick.choice, draft: draft(named) });
+      rows.push({ pick, choice: pick.choice, draft: draft(named), cut: [], gone: false });
     }
     paint();
   };
@@ -55,22 +64,46 @@ export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items:
     const label = (c: Choice) => (c.kind === 'new' ? `New block: ${r.draft.name}` : c.kind === 'workout' ? `${c.name} (workout)` : c.name);
     const now = r.choice;
     const select = h('select', { 'aria-label': `Block for “${r.pick.said}”`, onchange: () => {
-      r.choice = select.value === 'skip' ? 'skip' : all[Number(select.value)];
+      r.choice = all[Number(select.value)];
+      r.cut = [];
       paint();
     } },
       now === null ? h('option', { value: '', selected: true, disabled: true }, 'Which one?') : null,
-      ...all.map((c, i) => h('option', { value: i, selected: now !== null && now !== 'skip' && now.kind === c.kind && now.id === c.id }, label(c))),
-      h('option', { value: 'skip', selected: now === 'skip' }, 'Skip this one'));
-    const isNew = now !== null && now !== 'skip' && now.kind === 'new';
-    const first = now && now !== 'skip' && (now.kind === 'block' ? data.blocks.find((b) => b.id === now.id)
+      ...all.map((c, i) => h('option', { value: i, selected: now !== null && now.kind === c.kind && now.id === c.id }, label(c))));
+    const isNew = now !== null && now.kind === 'new';
+    const first = now && (now.kind === 'block' ? data.blocks.find((b) => b.id === now.id)
       : now.kind === 'workout' ? data.blocks.find((b) => b.id === data.workouts.find((w) => w.id === now.id)?.parts[0]?.blockId) : r.draft);
-    const guessed = now !== null && now !== 'skip' && now.kind !== 'new' && now === r.pick.choice && !r.pick.sure;
-    return h('div', { class: `heard-row${now === null ? ' ask' : ''}${now === 'skip' ? ' skipped' : ''}`, '--c': first ? m.COLORS[first.color] : 'var(--line)' },
-      select,
+    const guessed = now !== null && now.kind !== 'new' && now === r.pick.choice && !r.pick.sure;
+    return h('div', { class: `heard-row${now === null ? ' ask' : ''}`, '--c': first ? m.COLORS[first.color] : 'var(--line)' },
+      h('div', { class: 'pick' }, select, cross(now ? (now.kind === 'new' ? r.draft.name : now.name) : r.pick.said, () => remove(r))),
+      now?.kind === 'workout' ? parts(r, now) : null,
       now === null ? h('div', { class: 'answers' }, ...r.pick.options.slice(0, 6).map((c) =>
         h('button', { type: 'button', class: 'btn small', onclick: () => { r.choice = c; paint(); } }, label(c)))) : null,
       now === null || guessed ? h('p', { class: 'muted' }, `Heard “${r.pick.said}”`) : null,
       ...(isNew ? details(r.draft) : []));
+  };
+
+  const cross = (name: string, onclick: () => void) => h('button', { type: 'button', class: 'icon', 'aria-label': `Remove ${name}`, onclick }, '✕');
+  const remove = (row: Row) => {
+    row.gone = true;
+    const name = row.choice ? (row.choice.kind === 'new' ? row.draft.name : row.choice.name) : row.pick.said;
+    removed = { row, name, back: () => { row.gone = false; } };
+    paint();
+  };
+
+  /** What's in a saved workout, so single exercises can be left out this time. */
+  const parts = (r: Row, w: Choice) => {
+    const all = data.workouts.find((x) => x.id === w.id)?.parts ?? [];
+    const left = all.flatMap((p, i) => {
+      const b = data.blocks.find((x) => x.id === p.blockId);
+      return b && !r.cut.includes(i) ? [{ i, name: b.name }] : [];
+    });
+    return h('ul', { class: 'parts' }, ...left.map(({ i, name }) => h('li', {}, h('span', {}, name), cross(name, () => {
+      if (left.length === 1) return remove(r);
+      r.cut.push(i);
+      removed = { row: r, name, back: () => { r.cut = r.cut.filter((x) => x !== i); } };
+      paint();
+    }))));
   };
 
   /** A new block only asks for what can't be assumed: its weight, and its muscle if the name gives no clue. */
@@ -92,12 +125,14 @@ export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items:
   };
 
   const paint = () => {
-    list.replaceChildren(...rows.map(rowView));
-    const use = rows.filter((r) => r.choice !== 'skip');
+    const use = rows.filter((r) => !r.gone);
+    list.replaceChildren(...use.map(rowView));
+    const last = removed && rows.includes(removed.row) ? removed : null;
     const asking = use.some((r) => r.choice === null);
     const seg = (k: 'replace' | 'add', text: string) => h('button', { type: 'button', 'aria-pressed': mode === k, onclick: () => { mode = k; paint(); } }, text);
     foot.replaceChildren(...[
-      rows.length && hasStack && !live ? h('div', { class: 'seg' }, seg('replace', 'Replace today'), seg('add', 'Add to the end')) : null,
+      last ? h('button', { type: 'button', class: 'btn small back', onclick: () => { last.back(); removed = null; paint(); } }, `Put back ${last.name}`) : null,
+      use.length && hasStack && !live ? h('div', { class: 'seg' }, seg('replace', 'Replace today'), seg('add', 'Add to the end')) : null,
       h('button', { type: 'button', class: 'btn primary wide', disabled: !use.length || asking, onclick: confirm },
         asking ? 'Answer “Which one?” first' : mode === 'add' && hasStack ? 'Add to today' : 'Set as today'),
     ].filter((x) => x !== null));
@@ -105,8 +140,9 @@ export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items:
   const confirm = () => {
     const items = rows.flatMap((r): Spoken[] => {
       const c = r.choice;
-      if (c === null || c === 'skip') return [];
-      return c.kind === 'new' ? [{ kind: 'new', block: r.draft }] : [{ kind: c.kind, id: c.id }];
+      if (c === null || r.gone) return [];
+      if (c.kind === 'workout') return [{ kind: 'workout', id: c.id, without: r.cut }];
+      return c.kind === 'new' ? [{ kind: 'new', block: r.draft }] : [{ kind: 'block', id: c.id }];
     });
     dialog.close();
     apply(mode, items);
@@ -123,6 +159,8 @@ export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items:
   function start() {
     if (!Recognition) return;
     let heardSound = false;
+    rows = []; // a new recording starts a new list
+    paint();
     const r = (rec = new Recognition());
     r.lang = navigator.language;
     r.interimResults = true;
