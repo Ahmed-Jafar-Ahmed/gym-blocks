@@ -409,6 +409,22 @@ export function weekStart(t: number): number {
   return x.getTime();
 }
 
+/** Every day of the last `weeks` weeks, Monday first, with the workouts finished on it. Null marks days still to come. */
+export function attendance(d: Data, weeks: number, now = Date.now()): { at: number; workouts: string[] | null }[] {
+  const byDay = new Map<string, string[]>();
+  for (const s of d.sessions) {
+    const key = new Date(s.startedAt).toDateString();
+    byDay.set(key, [...(byDay.get(key) ?? []), s.name]);
+  }
+  const start = new Date(weekStart(now));
+  start.setDate(start.getDate() - (weeks - 1) * 7);
+  return Array.from({ length: weeks * 7 }, (_, i) => {
+    const x = new Date(start);
+    x.setDate(x.getDate() + i); // by calendar day, so clock changes don't shift it
+    return { at: x.getTime(), workouts: x.getTime() > now ? null : byDay.get(x.toDateString()) ?? [] };
+  });
+}
+
 export function stats(d: Data, now = Date.now()) {
   const weeks = new Set(d.sessions.map((s) => weekStart(s.startedAt)));
   const w = new Date(weekStart(now));

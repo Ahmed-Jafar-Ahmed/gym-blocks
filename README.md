@@ -9,7 +9,7 @@ A personal gym tracker for iPhone. Each exercise is a block. Stack blocks into t
 - **Start workout**: tick off sets. Each tick starts that block's rest timer, with −15, +15 and Skip. Changing a set's weight or reps carries to the sets after it. Supersets alternate between exercises and rest only once the round is done, for the longest of their rests. Lifting heavier than in any past workout sets off a celebration.
 - **Old exercises**: Today now and then suggests one you did in at least 4 of 6 weeks and then left out for 3 weeks or more while still training. One suggestion a week at most, and the same exercise not again for two months. Settings turns it off.
 - **Blocks**: make and edit exercises (sets, reps, weight, rest, color) and saved workouts. Sort them by most used (workouts in the last 30 days), newest or A–Z. Weight 0 means bodyweight.
-- **Progress**: heaviest set over time per exercise, weekly streak, full history. The muscle map counts sets per muscle over the last 7 days: the main muscle gets every set in full, the others get the share set with their slider, or the default from Settings if it was never moved. Retagging a block also updates past workouts.
+- **Progress**: heaviest set over time per exercise, weekly streak, a grid of the days you trained in the last 16 weeks, full history. The muscle map counts sets per muscle over the last 7 days: the main muscle gets every set in full, the others get the share set with their slider, or the default from Settings if it was never moved. Retagging a block also updates past workouts.
 - **Settings** (gear): lb or kg label, sound, old exercise suggestions, default share for secondary muscles, backup export and import.
 
 ## Run it

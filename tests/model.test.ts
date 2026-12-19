@@ -385,3 +385,17 @@ describe('resurfacing old exercises', () => {
     expect(m.resurface(d, now)).toBeNull();
   });
 });
+
+describe('days trained', () => {
+  it('marks each calendar day, Monday first, and leaves days to come blank', () => {
+    const now = new Date(2026, 11, 16, 12).getTime(); // a Wednesday
+    const at = (mo: number, day: number, hour: number) => new Date(2026, mo, day, hour).getTime();
+    const ses = (name: string, t: number) => ({ id: name, name, startedAt: t, endedAt: t + 36e5, items: [] });
+    const d = m.parse({ version: 1, blocks: [], sessions: [ses('Late', at(11, 14, 23)), ses('A', at(11, 16, 7)), ses('B', at(11, 16, 11)), ses('Autumn', at(9, 26, 18)), ses('Old', at(0, 1, 9))] });
+    const days = m.attendance(d, 16, now);
+    expect(days).toHaveLength(112);
+    expect(new Set(days.map((x) => new Date(x.at).getHours()))).toEqual(new Set([0])); // clock changes don't shift it
+    expect(days.slice(-7).map((x) => x.workouts)).toEqual([['Late'], [], ['A', 'B'], null, null, null, null]);
+    expect(days.filter((x) => x.workouts?.length).map((x) => new Date(x.at).getDate())).toEqual([26, 14, 16]);
+  });
+});

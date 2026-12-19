@@ -667,11 +667,42 @@ export class App {
     const select = h('select', { 'aria-label': 'Exercise', onchange: () => { this.chartId = select.value; this.render(); } },
       ...[...names].map(([id, n]) => h('option', { value: id, selected: id === this.chartId }, n)));
     out.push(h('section', { class: 'panel' }, select, progressChart(m.series(data, this.chartId), data.settings.unit)));
+    out.push(this.daysGrid());
     out.push(h('h2', {}, 'History'), ...[...data.sessions].reverse().map((x) => h('details', { class: 'panel' },
       h('summary', {}, h('b', {}, x.name), h('span', {}, day(x.startedAt))),
       h('table', {}, h('tbody', {}, ...x.items.map((i) => h('tr', {}, h('th', { scope: 'row' }, i.name), h('td', {}, i.sets.map(setText).join(', ')))))),
       h('button', { class: 'btn danger small', onclick: () => confirmSheet('Delete this workout?', `${x.name}, ${day(x.startedAt)}. This can't be undone.`, 'Delete', () => { data.sessions = data.sessions.filter((y) => y !== x); this.commit(); }) }, 'Delete'))));
     return out;
+  }
+
+  /** One box per day, a column per week: purple if you trained. Tap a box to see which day it is. */
+  private daysGrid() {
+    const weeks = 16;
+    const days = m.attendance(data, weeks);
+    const n = days.filter((x) => x.workouts?.length).length;
+    const today = new Date().toDateString();
+    const note = h('p', { class: 'muted', role: 'status' }, `${plural(n, 'day')} in the last ${weeks} weeks`);
+    const boxes = days.map((x) => h('i', { class: `${x.workouts === null ? 'ahead' : x.workouts.length ? 'went' : ''}${new Date(x.at).toDateString() === today ? ' now' : ''}` }));
+    const grid = h('div', { class: 'boxes', role: 'img', 'aria-label': `Days you trained: ${n} in the last ${weeks} weeks`, onclick: (e: Event) => {
+      const i = boxes.indexOf(e.target as HTMLElement);
+      const x = days[i];
+      if (!x?.workouts) return;
+      boxes.forEach((b, k) => b.classList.toggle('on', k === i));
+      const date = new Date(x.at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+      note.textContent = `${date}: ${x.workouts.join(', ') || 'no workout'}`;
+    } }, ...boxes);
+    // Name a month above the week it starts in, unless that would crowd the name before it.
+    let last = -3;
+    const months = Array.from({ length: weeks }, (_, w) => {
+      const first = days.slice(w * 7, w * 7 + 7).find((x) => new Date(x.at).getDate() === 1) ?? (w === 0 ? days[0] : null);
+      if (!first || w - last < 2) return h('span');
+      last = w;
+      return h('span', {}, new Date(first.at).toLocaleDateString(undefined, { month: 'short' }));
+    });
+    return h('section', { class: 'panel days' }, h('h2', {}, 'Days you trained'), note,
+      h('div', { class: 'months', 'aria-hidden': 'true' }, ...months),
+      h('div', { class: 'weekdays', 'aria-hidden': 'true' }, ...['M', '', 'W', '', 'F', '', 'S'].map((x) => h('span', {}, x))),
+      grid);
   }
 
   /* ---------------- settings ---------------- */
