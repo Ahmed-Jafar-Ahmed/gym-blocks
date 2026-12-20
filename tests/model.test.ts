@@ -399,3 +399,91 @@ describe('days trained', () => {
     expect(days.filter((x) => x.workouts?.length).map((x) => new Date(x.at).getDate())).toEqual([26, 14, 16]);
   });
 });
+
+describe('notes and saving past workouts', () => {
+  const train = (d: m.Data, done = true) => {
+    m.insertBlock(d, 'a');
+    d.today.startedAt = Date.now();
+    d.today.items[0].sets[0].done = done;
+  };
+
+  const lastNote = (d: m.Data) => d.sessions[d.sessions.length - 1]?.note ?? '';
+
+  it('keeps a note with its workout and shows only the newest', () => {
+    const d = setup();
+    train(d);
+    d.today.note = 'try incline';
+    m.finish(d);
+    expect(lastNote(d)).toBe('try incline');
+    expect(d.today.note).toBe('');
+    expect(m.parse(JSON.parse(JSON.stringify(d)))).toEqual(d);
+    train(d);
+    m.finish(d);
+    expect(lastNote(d)).toBe('');
+    expect(d.sessions[0].note).toBe('try incline');
+  });
+
+  it('can carry a note forward, and never loses one when no sets were done', () => {
+    const d = setup();
+    train(d, false);
+    d.today.note = 'first';
+    m.finish(d);
+    expect(d.today.note).toBe('first');
+    train(d);
+    m.finish(d);
+    train(d, false);
+    d.today.note = 'second';
+    m.finish(d);
+    expect(lastNote(d)).toBe('first\nsecond');
+    train(d);
+    m.keepNote(d, lastNote(d));
+    m.finish(d);
+    expect(lastNote(d)).toBe('first\nsecond');
+    m.setNote(d.sessions[1], '');
+    expect(d.sessions[1]).not.toHaveProperty('note');
+  });
+
+  it('brings a note back for the same workout, next to the one from the last workout', () => {
+    const d = setup();
+    const go = (name: string, note: string) => { train(d); d.today.name = name; d.today.note = note; m.finish(d); };
+    const shown = (name: string) => { d.today.name = name; return m.notesFor(d).map((s) => s.note); };
+    go('Push 1', 'incline');
+    expect(shown('push 1')).toEqual(['incline']); // once, not twice
+    go('Pull', 'straps');
+    expect(shown('')).toEqual(['straps']);
+    expect(shown('Push 1')).toEqual(['straps', 'incline']);
+    go('Push 1', '');
+    go('Pull', '');
+    expect(shown('Push 1')).toEqual([]);
+    go('', 'loose');
+    m.saveSession(d, d.sessions[d.sessions.length - 1], 'Arms');
+    go('Pull', '');
+    expect(shown('Arms')).toEqual(['loose']);
+  });
+
+  it('saves a past workout with its supersets, rests and deleted blocks', () => {
+    const d = setup();
+    for (const id of ['a', 'b', 'c']) m.insertBlock(d, id);
+    m.pairItems(d, d.today.items[1].id, d.today.items[0].id);
+    d.today.items[2].rest = 45;
+    d.today.startedAt = 1;
+    for (const i of d.today.items) i.sets[0].done = i.sets[1].done = true;
+    const s = m.finish(d)!;
+    expect(m.parse(JSON.parse(JSON.stringify(d)))).toEqual(d);
+    m.deleteBlock(d, 'c');
+    m.saveSession(d, s, 'Again');
+    expect(d.blocks.some((b) => b.id === 'c')).toBe(true);
+    const [a, b, c] = d.workouts[0].parts;
+    expect(a.pair).toBeTruthy();
+    expect(b.pair).toBe(a.pair);
+    expect(c).toEqual({ blockId: 'c', sets: 2, reps: 8, rest: 45 });
+    expect(d.today.items).toEqual([]);
+  });
+
+  it('saves workouts from before rests were kept', () => {
+    const d = setup();
+    const old = m.parse({ version: 1, blocks: d.blocks, sessions: [{ id: 's', name: 'Old', startedAt: 1, endedAt: 2, items: [{ blockId: 'a', name: 'a', color: 0, sets: [{ weight: 5, reps: 6 }] }] }] });
+    m.saveSession(old, old.sessions[0], 'Old');
+    expect(old.workouts[0].parts).toEqual([{ blockId: 'a', sets: 1, reps: 6, rest: 90 }]);
+  });
+});

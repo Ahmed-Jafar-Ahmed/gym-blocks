@@ -38,14 +38,17 @@ export interface Today {
   name: string;
   startedAt: number | null;
   items: Item[];
+  note: string; // written during the workout, moves to its Session at the end
 }
 export interface Session {
   id: string;
   name: string;
   startedAt: number;
   endedAt: number;
+  note?: string; // see notesFor
+  // `rest` and `pair` are missing on workouts from before they were kept.
   // `works` is a copy for when the block gets deleted; while it exists, the block's own tags are used
-  items: { blockId: string; name: string; color: number; works?: Works; sets: { weight: number; reps: number }[] }[];
+  items: { blockId: string; name: string; color: number; works?: Works; rest?: number; pair?: string; sets: { weight: number; reps: number }[] }[];
 }
 export interface Data {
   version: 1;
@@ -67,7 +70,7 @@ export const SORTS = ['used', 'newest', 'az'] as const;
 export type Sort = typeof SORTS[number];
 
 export function emptyToday(): Today {
-  return { name: '', startedAt: null, items: [] };
+  return { name: '', startedAt: null, items: [], note: '' };
 }
 export function fresh(): Data {
   return {
@@ -227,19 +230,44 @@ export function counts(t: Today) {
   return { done: all.filter((s) => s.done).length, total: all.length };
 }
 
+const joinNotes = (a = '', b = '') => [a, b].filter(Boolean).join('\n');
+
+const UNNAMED = 'Workout';
+
+/** Workouts whose notes matter today: the newest one, and the last time you did the workout that's stacked now. */
+export function notesFor(d: Data): Session[] {
+  const last = d.sessions[d.sessions.length - 1];
+  const name = d.today.name.toLowerCase();
+  const same = name && name !== UNNAMED.toLowerCase() ? [...d.sessions].reverse().find((s) => s.name.toLowerCase() === name) : undefined;
+  return [...new Set([last, same])].filter((s): s is Session => !!s?.note);
+}
+/** Copies an earlier note onto this workout, so it shows again next time. */
+export function keepNote(d: Data, text: string) {
+  d.today.note = joinNotes(text, d.today.note);
+}
+export function setNote(on: Today | Session, text: string) {
+  if ('endedAt' in on && !text) delete on.note;
+  else on.note = text;
+}
+
 /** Saves the completed sets to history and clears the stack. Returns null if nothing was logged. */
 export function finish(d: Data, now = Date.now()): Session | null {
   const items = d.today.items
     .map((i) => ({
       blockId: i.blockId, name: i.name, color: i.color, works: structuredClone(worksOf(d, i)),
+      rest: i.rest, ...(i.pair && { pair: i.pair }),
       sets: i.sets.filter((s) => s.done).map(({ weight, reps }) => ({ weight, reps })),
     }))
     .filter((i) => i.sets.length);
   const session: Session | null = items.length
-    ? { id: uid(), name: d.today.name || 'Workout', startedAt: d.today.startedAt ?? now, endedAt: now, items }
+    ? { id: uid(), name: d.today.name || UNNAMED, startedAt: d.today.startedAt ?? now, endedAt: now, items: fixPairs(items), ...(d.today.note && { note: d.today.note }) }
     : null;
   if (session) d.sessions.push(session);
-  d.today = emptyToday();
+  // Nothing was saved, so a note written just now joins the last workout's, or waits if there is none.
+  const last = d.sessions[d.sessions.length - 1];
+  const left = session ? '' : d.today.note;
+  if (left && last) last.note = joinNotes(last.note, left);
+  d.today = { ...emptyToday(), note: last ? '' : left };
   d.rest = null;
   return session;
 }
@@ -318,17 +346,41 @@ export function deleteBlock(d: Data, id: string) {
   d.workouts = d.workouts.filter((w) => w.parts.length);
 }
 
+function putWorkout(d: Data, name: string, parts: Workout['parts']) {
+  fixPairs(parts);
+  const old = d.workouts.find((w) => w.name.toLowerCase() === name.toLowerCase());
+  if (old) Object.assign(old, { name, parts });
+  else d.workouts.push({ id: uid(), name, parts });
+}
 /** Saves today's stack under a name. Reusing a name replaces that workout. */
 export function saveWorkout(d: Data, name: string) {
   const parts = d.today.items
     .filter((i) => d.blocks.some((b) => b.id === i.blockId))
     .map((i) => ({ blockId: i.blockId, sets: i.sets.length, reps: i.sets[0].reps, rest: i.rest, ...(i.pair && { pair: i.pair }) }));
   if (!parts.length) return;
-  fixPairs(parts);
-  const old = d.workouts.find((w) => w.name.toLowerCase() === name.toLowerCase());
-  if (old) Object.assign(old, { name, parts });
-  else d.workouts.push({ id: uid(), name, parts });
+  putWorkout(d, name, parts);
   d.today.name = name;
+}
+
+/** The block behind each exercise of a past workout. A deleted one is rebuilt from what was logged, and only saved by saveSession. */
+export function sessionBlocks(d: Data, s: Session): { item: Session['items'][number]; block: Block; gone: boolean }[] {
+  return s.items.map((item) => {
+    const now = d.blocks.find((b) => b.id === item.blockId) ?? d.blocks.find((b) => b.name.toLowerCase() === item.name.toLowerCase());
+    if (now) return { item, block: now, gone: false };
+    return { item, gone: true, block: {
+      id: item.blockId, name: item.name, color: item.color, works: structuredClone(item.works ?? guessWorks(item.name)),
+      sets: clamp(item.sets.length, 'sets'), reps: item.sets[0].reps, weight: item.sets[0].weight, rest: item.rest ?? 90,
+    } };
+  });
+}
+/** Makes a past workout one you can drop in again, bringing back any of its blocks that were deleted. */
+export function saveSession(d: Data, s: Session, name: string) {
+  const all = sessionBlocks(d, s);
+  for (const x of all) if (x.gone && !d.blocks.some((b) => b.id === x.block.id)) saveBlock(d, x.block);
+  putWorkout(d, name, all.map(({ item, block }) => ({
+    blockId: block.id, sets: clamp(item.sets.length, 'sets'), reps: item.sets[0].reps, rest: item.rest ?? block.rest, ...(item.pair && { pair: item.pair }),
+  })));
+  if (s.name === UNNAMED) s.name = name; // so its note comes back with the saved workout
 }
 
 /* ---------- progress ---------- */
@@ -470,6 +522,7 @@ export function parse(raw: unknown): Data {
     today: {
       name: str(t.name),
       startedAt: typeof t.startedAt === 'number' ? t.startedAt : null,
+      note: str(t.note),
       items: fixPairs(arr(t.items).map((i) => ({
         id: str(i.id) || uid(), blockId: str(i.blockId), name: str(i.name, 'Exercise'), color: color(i.color),
         rest: clamp(i.rest, 'rest'), ...(str(i.pair) && { pair: str(i.pair) }),
@@ -478,10 +531,12 @@ export function parse(raw: unknown): Data {
     },
     sessions: arr(r.sessions).map((s) => ({
       id: str(s.id) || uid(), name: str(s.name, 'Workout'), startedAt: num(s.startedAt, 0), endedAt: num(s.endedAt, 0),
-      items: arr(s.items).map((i) => ({
+      ...(str(s.note) && { note: str(s.note) }),
+      items: fixPairs(arr(s.items).map((i) => ({
         blockId: str(i.blockId), name: str(i.name, 'Exercise'), color: color(i.color),
-        ...(parseWorks(i.works) && { works: parseWorks(i.works)! }), sets: arr(i.sets).map(set),
-      })).filter((i) => i.sets.length),
+        ...(parseWorks(i.works) && { works: parseWorks(i.works)! }),
+        ...(typeof i.rest === 'number' && { rest: clamp(i.rest, 'rest') }), ...(str(i.pair) && { pair: str(i.pair) }), sets: arr(i.sets).map(set),
+      })).filter((i) => i.sets.length)),
     })).sort((a, b) => a.startedAt - b.startedAt),
     rest: r.rest && typeof r.rest.endsAt === 'number'
       ? { endsAt: r.rest.endsAt, total: Math.max(1, num(r.rest.total, 60)), label: str(r.rest.label) } : null,

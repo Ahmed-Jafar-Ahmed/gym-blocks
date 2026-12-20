@@ -18,17 +18,108 @@ export type Spoken = { kind: 'block'; id: string } | { kind: 'workout'; id: stri
 /** `cut` holds the exercises taken out of a saved workout, by position. */
 interface Row { pick: Pick; choice: Choice | null; draft: m.Block; cut: number[]; gone: boolean }
 
+/** The Listen button and its status line. `onText` gets everything heard since Listen was tapped. */
+function dictation(onText: (text: string) => void, onStart: () => void, doneText: () => string) {
+  let rec: any = null;
+  const status = h('p', { class: 'muted', role: 'status' });
+  const listen = h('button', { type: 'button', class: 'btn small mic', onclick: () => (rec ? rec.stop() : start()) });
+  const paintMic = () => {
+    listen.hidden = !Recognition;
+    listen.classList.toggle('on', !!rec);
+    listen.replaceChildren(micIcon(), rec ? 'Stop' : 'Listen');
+  };
+  const useKeyboard = () => {
+    status.textContent = 'Tap the box, then the microphone on your keyboard. Or just type.';
+  };
+  function start() {
+    if (!Recognition) return;
+    let heardSound = false;
+    onStart();
+    const r = (rec = new Recognition());
+    r.lang = navigator.language;
+    r.interimResults = true;
+    r.continuous = false;
+    const fail = (remember: boolean) => {
+      if (rec !== r) return;
+      rec = null;
+      clearTimeout(timer);
+      try { r.abort(); } catch { /* never started */ }
+      if (remember) try { localStorage.setItem(BLOCKED, '1'); } catch { /* storage unavailable */ }
+      useKeyboard();
+      paintMic();
+    };
+    // Home Screen apps can accept start() and then never listen, so give up if nothing happens.
+    const timer = setTimeout(() => { if (!heardSound) fail(true); }, 6000);
+    r.onaudiostart = () => {
+      heardSound = true;
+      try { localStorage.removeItem(BLOCKED); } catch { /* storage unavailable */ }
+      if (rec === r) status.textContent = 'Listening…';
+    };
+    r.onresult = (e: any) => {
+      heardSound = true;
+      onText([...e.results].map((x: any) => x[0].transcript).join(' ').trim());
+    };
+    r.onerror = (e: any) => {
+      if (e.error === 'no-speech') { status.textContent = "Didn't catch that. Try again, or type it."; return; }
+      if (e.error !== 'aborted') fail(e.error === 'service-not-allowed' || e.error === 'not-allowed');
+    };
+    r.onend = () => {
+      clearTimeout(timer);
+      if (rec !== r) return;
+      rec = null;
+      const text = doneText();
+      if (text) status.textContent = text;
+      paintMic();
+    };
+    status.textContent = 'Starting…';
+    try { r.start(); } catch { fail(true); }
+    paintMic();
+  }
+  let blocked = !Recognition;
+  try { blocked ||= localStorage.getItem(BLOCKED) === '1'; } catch { /* storage unavailable */ }
+  paintMic();
+  return { status, listen, start, useKeyboard, blocked, stop: () => { const r = rec; rec = null; r?.abort(); } };
+}
+
+const fitBox = (box: HTMLTextAreaElement) => { box.style.height = 'auto'; box.style.height = `${box.scrollHeight + 2}px`; };
+
+/** Type or say a note. Closing the sheet any way saves it; an empty one is removed. */
+export function noteSheet(title: string, text: string, hint: string, apply: (text: string) => void) {
+  const box = h('textarea', { class: 'text', rows: 3, 'aria-label': 'Note', placeholder: 'Tried incline instead of flat. Do it again?' });
+  box.value = text;
+  let before = '';
+  // What you say goes after what's already there.
+  const mic = dictation((said) => { box.value = [before, said].filter(Boolean).join(' '); fitBox(box); },
+    () => { before = box.value.trim(); }, () => (box.value.trim() ? 'Tap Listen again to add more.' : ''));
+  box.addEventListener('input', () => fitBox(box));
+  let saved = false;
+  const keep = () => {
+    if (saved) return;
+    saved = true;
+    mic.stop();
+    apply(box.value.trim());
+  };
+  // Saves before closing: the close event can come late, and the app may be gone by then.
+  const dialog = sheet(title, (close) => [
+    h('p', { class: 'muted' }, hint), box, h('div', { class: 'row' }, mic.listen, mic.status),
+    h('div', { class: 'row' },
+      text ? h('button', { class: 'btn danger', onclick: () => { box.value = ''; keep(); close(); } }, 'Delete') : null,
+      h('button', { class: 'btn primary grow', onclick: () => { keep(); close(); } }, 'Save note')),
+  ]);
+  dialog.addEventListener('close', keep);
+  fitBox(box);
+  if (mic.blocked) mic.useKeyboard();
+  box.focus();
+}
+
 /** Say or type a workout, check the preview, then confirm. Nothing changes until then. */
 export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items: Spoken[]) => void) {
   let rows: Row[] = [];
   let mode: 'replace' | 'add' = 'replace';
-  let rec: any = null;
   let removed: { row: Row; name: string; back: () => void } | null = null;
   const hasStack = data.today.items.length > 0;
 
-  const status = h('p', { class: 'muted', role: 'status' });
   const box = h('textarea', { class: 'text', rows: 2, 'aria-label': 'Your workout', placeholder: 'Bench press, tricep press, shoulder raise' });
-  const listen = h('button', { type: 'button', class: 'btn small mic', onclick: () => (rec ? rec.stop() : start()) });
   const list = h('div', { class: 'heard' });
   const foot = h('div', {});
 
@@ -36,7 +127,7 @@ export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items:
     id: m.uid(), name, color: (data.blocks.length + rows.length) % m.COLORS.length, sets: 3, reps: 10, weight: 0, rest: 90, works: guessWorks(name),
   });
   const read = () => {
-    fit();
+    fitBox(box);
     const heard = understand(box.value, data.blocks, data.workouts);
     mode = live ? 'add' : heard.mode;
     // Lines that still say the same thing keep what you changed on them, including being removed.
@@ -148,77 +239,21 @@ export function talkSheet(live: boolean, apply: (mode: 'replace' | 'add', items:
     apply(mode, items);
   };
 
-  const paintMic = () => {
-    listen.hidden = !Recognition;
-    listen.classList.toggle('on', !!rec);
-    listen.replaceChildren(micIcon(), rec ? 'Stop' : 'Listen');
-  };
-  const useKeyboard = () => {
-    status.textContent = 'Tap the box, then the microphone on your keyboard. Or just type.';
-  };
-  function start() {
-    if (!Recognition) return;
-    let heardSound = false;
-    rows = []; // a new recording starts a new list
-    paint();
-    const r = (rec = new Recognition());
-    r.lang = navigator.language;
-    r.interimResults = true;
-    r.continuous = false;
-    const fail = (remember: boolean) => {
-      if (rec !== r) return;
-      rec = null;
-      clearTimeout(timer);
-      try { r.abort(); } catch { /* never started */ }
-      if (remember) try { localStorage.setItem(BLOCKED, '1'); } catch { /* storage unavailable */ }
-      useKeyboard();
-      paintMic();
-    };
-    // Home Screen apps can accept start() and then never listen, so give up if nothing happens.
-    const timer = setTimeout(() => { if (!heardSound) fail(true); }, 6000);
-    r.onaudiostart = () => {
-      heardSound = true;
-      try { localStorage.removeItem(BLOCKED); } catch { /* storage unavailable */ }
-      if (rec === r) status.textContent = 'Listening…';
-    };
-    r.onresult = (e: any) => {
-      heardSound = true;
-      box.value = [...e.results].map((x: any) => x[0].transcript).join(' ').trim();
-      read();
-    };
-    r.onerror = (e: any) => {
-      if (e.error === 'no-speech') { status.textContent = "Didn't catch that. Try again, or type it."; return; }
-      if (e.error !== 'aborted') fail(e.error === 'service-not-allowed' || e.error === 'not-allowed');
-    };
-    r.onend = () => {
-      clearTimeout(timer);
-      if (rec !== r) return;
-      rec = null;
-      if (box.value) status.textContent = 'Check the list, then confirm.';
-      paintMic();
-    };
-    status.textContent = 'Starting…';
-    try { r.start(); } catch { fail(true); }
-    paintMic();
-  }
-
-  const fit = () => { box.style.height = 'auto'; box.style.height = `${box.scrollHeight + 2}px`; };
+  const mic = dictation((said) => { box.value = said; read(); }, () => { rows = []; paint(); }, // a new recording starts a new list
+    () => (box.value ? 'Check the list, then confirm.' : ''));
   box.addEventListener('input', read);
   const dialog = sheet('Say your workout', () => [
     h('p', { class: 'muted' }, live ? 'What you say is added to the end of this workout.' : 'Name a saved workout, or list exercises in order. Start with “add” to keep what’s there.'),
-    box, h('div', { class: 'row' }, listen, status), list, foot,
+    box, h('div', { class: 'row' }, mic.listen, mic.status), list, foot,
   ]);
-  dialog.addEventListener('close', () => { const r = rec; rec = null; r?.abort(); });
+  dialog.addEventListener('close', mic.stop);
 
-  paintMic();
   paint();
-  let blocked = !Recognition;
-  try { blocked ||= localStorage.getItem(BLOCKED) === '1'; } catch { /* storage unavailable */ }
-  if (blocked) {
-    useKeyboard();
+  if (mic.blocked) {
+    mic.useKeyboard();
     box.focus();
   } else {
     (document.activeElement as HTMLElement | null)?.blur();
-    start();
+    mic.start();
   }
 }

@@ -6,7 +6,7 @@ import { muscleMap } from './body';
 import { celebrate } from './celebrate';
 import { progressChart } from './chart';
 import { confirmSheet, h, readNumber, sheet, stepper, toast } from './dom';
-import { micIcon, talkSheet, type Spoken } from './talk';
+import { micIcon, noteSheet, talkSheet, type Spoken } from './talk';
 import { draggable, type Drop, type DropZone } from './drag';
 
 type Tab = 'today' | 'blocks' | 'progress';
@@ -29,6 +29,7 @@ export class App {
   private trayKind: 'blocks' | 'workouts' = 'blocks';
   private openId: string | null = null; // expanded block during a workout
   private adding = false; // tray shown mid-workout
+  private openLogs = new Set<string>(); // workouts unfolded in the history
   private chartId: string | null = null;
   private muscle: Muscle | null = null; // picked on the muscle map
   private glow: string | null = null; // block that just set a record, for one render
@@ -104,6 +105,8 @@ export class App {
         h('span', {}, data.blocks.length ? 'Pull a block up from the tray, or tap it.' : 'Make your first block below.')));
     }
     const out: Node[] = [];
+    const last = data.sessions[data.sessions.length - 1];
+    for (const x of m.notesFor(data)) out.push(this.earlierNote(x, x === last, live));
     const old = this.reminder();
     if (old) out.push(old);
     if (live) out.push(h('div', { class: 'meter', role: 'progressbar', 'aria-valuenow': done, 'aria-valuemax': total, 'aria-label': 'Sets done' },
@@ -116,7 +119,42 @@ export class App {
         h('button', { class: 'btn', onclick: () => confirmSheet('Clear the stack?', 'Your saved blocks and workouts stay.', 'Clear', () => { data.today = m.emptyToday(); this.commit(); }) }, 'Clear'),
         h('button', { class: 'btn primary grow', onclick: () => this.start() }, 'Start workout')));
     }
+    if (live) out.push(this.noteBox(data.today));
+    else if (last && !last.note) out.push(this.noteBox(last));
     return out;
+  }
+
+  /** A note from an earlier workout, on top until this one is finished. */
+  private earlierNote(ses: m.Session, newest: boolean, live: boolean) {
+    const title = newest ? 'Note from last workout' : `Note from your last ${ses.name}`;
+    const kept = data.today.note.includes(ses.note!);
+    return h('section', { class: 'remind note', '--c': 'var(--blue)', 'aria-label': title },
+      h('b', {}, title),
+      h('span', { class: 'muted' }, newest ? `${ses.name}, ${day(ses.startedAt)}` : day(ses.startedAt)),
+      h('p', {}, ses.note),
+      kept ? null : h('div', { class: 'row' }, live
+        ? h('button', { class: 'btn small', onclick: () => { m.keepNote(data, ses.note!); this.commit(); toast('Kept for next time'); } }, 'Keep for next time')
+        : h('button', { class: 'btn small', onclick: () => this.editNote(ses) }, 'Edit')));
+  }
+
+  /** A workout's note with a button to change it. Repaints itself, so it also works inside a sheet. */
+  private noteBox(on: m.Today | m.Session) {
+    const el = h('div', { class: 'note-box' });
+    const paint = () => el.replaceChildren(...(on.note ? [h('b', {}, 'Note'), h('p', { class: 'note-text' }, on.note)] : []),
+      h('button', { class: 'btn wide', onclick: () => this.editNote(on, paint) }, on.note ? 'Edit note' : '+ Add a note'));
+    paint();
+    return el;
+  }
+
+  private editNote(on: m.Today | m.Session, then?: () => void) {
+    const past = 'endedAt' in on && on !== data.sessions[data.sessions.length - 1];
+    const title = 'endedAt' in on ? `Note on ${on.name}, ${day(on.startedAt)}` : 'Note on this workout';
+    noteSheet(title, on.note ?? '', past ? 'It comes back if this was the last time you did this workout, and stays in your history.' : 'It shows on Today for your next workout, and the next time you do this one. It also stays in your history.', (text) => {
+      if (text === (on.note ?? '')) return;
+      m.setNote(on, text);
+      this.commit();
+      then?.();
+    });
   }
 
   /** Now and then, an exercise you used to do regularly and then dropped. */
@@ -329,6 +367,8 @@ export class App {
     sheet('Workout saved', (close) => [
       h('p', {}, `${plural(ses.items.length, 'exercise')}, ${plural(ses.items.reduce((n, i) => n + i.sets.length, 0), 'set')}, ${mins} min.`),
       ...best.map((x) => h('p', { class: 'best' }, `★ New record: ${x.name}, ${kg(x.weight)}`)),
+      this.noteBox(ses),
+      this.saveAgain(ses),
       ...(ups.length ? [
         h('p', {}, 'You went heavier than these blocks are set to:'),
         h('ul', {}, ...ups.map((u) => h('li', {}, `${u.block.name}: ${kg(u.block.weight)} → ${kg(u.weight)}`))),
@@ -369,6 +409,42 @@ export class App {
   }
   private weightStepper(get: () => number, set: (n: number) => void) {
     return stepper(`Weight (${data.settings.unit})`, get, (n) => { set(m.clamp(n, 'weight')); return get(); }, data.settings.unit === 'kg' ? 2.5 : 5);
+  }
+
+  /** Turns a finished workout into a saved one. */
+  private saveAgain(ses: m.Session) {
+    const b = h('button', { class: 'btn wide', onclick: () => this.saveSessionSheet(ses, (name) => { b.textContent = `Saved as “${name}”`; b.disabled = true; }) }, 'Save as a workout');
+    return b;
+  }
+
+  private saveSessionSheet(ses: m.Session, then: (name: string) => void) {
+    const taken = (name: string) => data.workouts.some((w) => w.name.toLowerCase() === name.trim().toLowerCase());
+    const all = m.sessionBlocks(data, ses);
+    const gone = all.filter((x) => x.gone).map((x) => x.block.name);
+    const input = h('input', { class: 'text', maxlength: 40, value: ses.name === 'Workout' || taken(ses.name) ? '' : ses.name, placeholder: 'Name this workout', 'aria-label': 'Workout name', enterkeyhint: 'done' });
+    const action = h('button', { class: 'btn primary wide' }, 'Save workout');
+    input.addEventListener('input', () => { action.textContent = taken(input.value) ? `Replace “${input.value.trim()}”` : 'Save workout'; });
+    const rows = m.units(all.map((x) => ({ ...x, pair: x.item.pair })));
+    sheet('Save as a workout', (close) => [
+      h('form', { onsubmit: (e: Event) => {
+        e.preventDefault();
+        const name = input.value.trim();
+        if (!name) return input.focus();
+        m.saveSession(data, ses, name);
+        close();
+        this.commit();
+        then(name);
+        toast(`Saved “${name}”`);
+      } },
+        input,
+        h('div', { class: 'preview' }, ...rows.map((u) => {
+          const bricks = u.map(({ item, block }) => this.brick(block, item.sets.length, `${item.sets.length}×${item.sets[0].reps}${u.length > 1 ? '' : ` · ${mmss(item.rest ?? block.rest)} rest`}`));
+          return u.length > 1 ? h('div', { class: 'halves', 'data-n': u.length }, ...bricks) : bricks[0];
+        })),
+        h('p', { class: 'muted' }, `Weights come from your blocks.${gone.length ? ` You deleted ${gone.join(', ')}, so saving brings ${gone.length > 1 ? 'them' : 'it'} back.` : ''}`),
+        action),
+    ]);
+    input.focus();
   }
 
   private saveWorkoutSheet() {
@@ -668,9 +744,11 @@ export class App {
       ...[...names].map(([id, n]) => h('option', { value: id, selected: id === this.chartId }, n)));
     out.push(h('section', { class: 'panel' }, select, progressChart(m.series(data, this.chartId), data.settings.unit)));
     out.push(this.daysGrid());
-    out.push(h('h2', {}, 'History'), ...[...data.sessions].reverse().map((x) => h('details', { class: 'panel' },
+    out.push(h('h2', {}, 'History'), ...[...data.sessions].reverse().map((x) => h('details', { class: 'panel', open: this.openLogs.has(x.id), ontoggle: (e: Event) => { if ((e.target as HTMLDetailsElement).open) this.openLogs.add(x.id); else this.openLogs.delete(x.id); } },
       h('summary', {}, h('b', {}, x.name), h('span', {}, day(x.startedAt))),
       h('table', {}, h('tbody', {}, ...x.items.map((i) => h('tr', {}, h('th', { scope: 'row' }, i.name), h('td', {}, i.sets.map(setText).join(', ')))))),
+      this.noteBox(x),
+      this.saveAgain(x),
       h('button', { class: 'btn danger small', onclick: () => confirmSheet('Delete this workout?', `${x.name}, ${day(x.startedAt)}. This can't be undone.`, 'Delete', () => { data.sessions = data.sessions.filter((y) => y !== x); this.commit(); }) }, 'Delete'))));
     return out;
   }

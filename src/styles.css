@@ -336,6 +336,13 @@ main h2::before, .sheet h2::before { content: ''; display: inline-block; width: 
 .remind p { margin: 2px 0 10px; font-size: 14.5px; }
 .remind .btn { flex: 1; min-height: 44px; }
 .remind .add { color: var(--pink-ink); }
+.note p, .note-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; }
+.note > span { display: block; }
+.note p:last-child { margin-bottom: 0; }
+.note-box { margin: 12px 0; }
+.note-text { margin: 2px 0 10px; }
+details .btn.danger { margin-top: 12px; }
+.preview { display: grid; gap: 14px; margin: 18px 0 12px; }
 
 /* ---------- days trained ---------- */
 .days { --went: #a56bff; --missed: #3a404c; display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 6px; }
