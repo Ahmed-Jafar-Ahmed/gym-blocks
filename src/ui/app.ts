@@ -15,7 +15,17 @@ const STARTERS: [string, number, number, number, number][] = [ // name, color, s
   ['Bench press', 0, 3, 8, 120], ['Squat', 5, 3, 8, 150], ['Deadlift', 6, 3, 5, 180],
   ['Barbell row', 3, 3, 10, 90], ['Overhead press', 1, 3, 8, 120], ['Pull-up', 4, 3, 8, 90],
 ];
+const PERIODS: [string, number, string][] = [ // label, days, words for a muscle with no sets
+  ['7 days', 7, 'Not trained in the last 7 days'], ['2 weeks', 14, 'Not trained in the last 2 weeks'],
+  ['4 weeks', 28, 'Not trained in the last 4 weeks'], ['6 months', 182, 'Not trained in the last 6 months'],
+  ['Last year', 365, 'Not trained in the last year'], ['All time', Infinity, 'Not trained yet'],
+];
 const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+/** 4:05, or 1:04:05 from an hour on. */
+const elapsed = (ms: number) => {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  return sec < 3600 ? mmss(sec) : `${Math.floor(sec / 3600)}:${mmss(sec % 3600).padStart(5, '0')}`;
+};
 const kg = (w: number) => (w ? `${w} ${data.settings.unit}` : 'bodyweight');
 const setText = (x: { weight: number; reps: number }) => (x.weight ? `${x.weight}×${x.reps}` : `${x.reps}`);
 /** "135×8, all 4 sets" when they match, otherwise every set. */
@@ -32,6 +42,7 @@ export class App {
   private openLogs = new Set<string>(); // workouts unfolded in the history
   private chartId: string | null = null;
   private muscle: Muscle | null = null; // picked on the muscle map
+  private period = PERIODS[0]; // for the muscle map; back to 7 days each time the app opens
   private glow: string | null = null; // block that just set a record, for one render
   private goUntil = 0; // keeps "Go!" up briefly after a rest
   private wake: WakeLockSentinel | null = null;
@@ -96,6 +107,7 @@ export class App {
     const live = t.startedAt !== null;
     const { done, total } = m.counts(t);
     this.header(t.name || 'Today',
+      live ? h('span', { class: 'elapsed', role: 'timer', 'aria-label': 'Workout time' }, elapsed(Date.now() - t.startedAt!)) : null,
       live ? h('button', { class: 'btn primary small', onclick: () => this.finishSheet() }, 'Finish')
         : t.items.length ? h('button', { class: 'btn small', onclick: () => this.saveWorkoutSheet() }, 'Save') : null);
 
@@ -364,9 +376,11 @@ export class App {
   private summary(ses: m.Session, best: ReturnType<typeof m.records>) {
     const ups = m.upgrades(data, ses);
     const mins = Math.max(1, Math.round((ses.endedAt - ses.startedAt) / 60000));
+    const load = m.sessionLoad(data, ses);
     sheet('Workout saved', (close) => [
       h('p', {}, `${plural(ses.items.length, 'exercise')}, ${plural(ses.items.reduce((n, i) => n + i.sets.length, 0), 'set')}, ${mins} min.`),
       ...best.map((x) => h('p', { class: 'best' }, `★ New record: ${x.name}, ${kg(x.weight)}`)),
+      Object.keys(load).length ? h('section', { class: 'worked' }, h('h3', {}, 'Muscles you worked'), muscleMap(load, null, () => {}, { span: 'workout', none: 'Not trained in this workout' })) : null,
       this.noteBox(ses),
       this.saveAgain(ses),
       ...(ups.length ? [
@@ -488,8 +502,8 @@ export class App {
       h('div', { class: 'tray-top' },
         data.workouts.length ? h('div', { class: 'seg' }, seg('blocks', 'Exercises'), seg('workouts', 'Workouts')) : h('b', {}, 'Your blocks'),
         h('button', { class: 'btn small mic', onclick: () => talkSheet(data.today.startedAt !== null, (mode, items) => this.applySpoken(mode, items)) }, micIcon(), 'Say it')),
-      h('div', { class: 'tiles' }, ...tiles,
-        this.trayKind === 'blocks' ? h('button', { class: 'new', onclick: () => this.blockSheet() }, '+ New block') : null),
+      h('div', { class: 'tiles' },
+        this.trayKind === 'blocks' ? h('button', { class: 'new', onclick: () => this.blockSheet() }, '+ New block') : null, ...tiles),
       h('div', { class: 'bin' }, 'Drop here to remove'));
   }
 
@@ -575,6 +589,11 @@ export class App {
 
   /** Counts against the clock, not ticks, so the timer stays right after the phone was locked. */
   private tick() {
+    const time = this.head.querySelector('.elapsed');
+    if (time && data.today.startedAt !== null) {
+      const text = elapsed(Date.now() - data.today.startedAt);
+      if (time.textContent !== text) time.textContent = text;
+    }
     const r = data.rest;
     if (r && Date.now() >= r.endsAt) {
       const late = Date.now() - r.endsAt > 5000;
@@ -678,6 +697,7 @@ export class App {
         close();
         this.trayKind = 'blocks';
         this.commit();
+        if (!old) this.dock.querySelector('.tiles .tile:last-child')?.scrollIntoView({ block: 'nearest', inline: 'end' }); // new blocks go last
       } },
         preview, name, colors,
         num('Sets', 'sets', 1), num('Reps', 'reps', 1),
@@ -728,10 +748,14 @@ export class App {
     this.header('Progress');
     const st = m.stats(data);
     const tile = (n: number, label: string) => h('div', {}, h('b', {}, n), h('span', {}, label));
-    const out: Node[] = [h('div', { class: 'stats' }, tile(st.thisWeek, 'this week'), tile(st.streak, 'week streak'), tile(st.total, 'workouts'))];
-    const load = m.muscleLoad(data);
+    const out: Node[] = [h('div', { class: 'stats' }, tile(st.last7, 'last 7 days'), tile(st.streak, 'week streak'), tile(st.total, 'workouts'))];
+    const [, days, none] = this.period;
+    const load = m.muscleLoad(data, Date.now(), days);
+    const pickPeriod = h('select', { 'aria-label': 'Period', onchange: () => { this.period = PERIODS[pickPeriod.selectedIndex]; this.render(); } },
+      ...PERIODS.map((p) => h('option', { selected: p === this.period }, p[0])));
     if (data.sessions.length || Object.keys(load).length) {
-      out.push(h('section', { class: 'panel' }, h('h2', {}, 'Muscles, last 7 days'), muscleMap(load, this.muscle, (x) => { this.muscle = x; })));
+      out.push(h('section', { class: 'panel' }, h('div', { class: 'period' }, h('h2', {}, 'Muscles worked'), pickPeriod),
+        muscleMap(load, this.muscle, (x) => { this.muscle = x; }, { weeks: m.weeksIn(data, days), none })));
     }
     if (!data.sessions.length) {
       out.push(h('div', { class: 'empty' }, h('b', {}, 'No workouts yet'), h('span', {}, 'Finish one and your numbers show up here.')));

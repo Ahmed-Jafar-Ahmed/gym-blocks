@@ -434,11 +434,12 @@ function worksOf(d: Data, i: { blockId: string; name: string; works?: Works }): 
 
 export interface Load { sets: number; from: { name: string; sets: number; share: number }[] }
 
-/** Sets per muscle over the last seven days, including sets ticked off in the current workout. */
-export function muscleLoad(d: Data, now = Date.now()): Partial<Record<Muscle, Load>> {
-  const out: Partial<Record<Muscle, Load>> = {};
-  const add = (i: { blockId: string; name: string; works?: Works }, sets: number) => {
-    if (!sets) return;
+export type Loads = Partial<Record<Muscle, Load>>;
+
+function loadOf(d: Data, done: { item: { blockId: string; name: string; works?: Works }; sets: number }[]): Loads {
+  const out: Loads = {};
+  for (const { item: i, sets } of done) {
+    if (!sets) continue;
     const w = worksOf(d, i);
     const name = d.blocks.find((b) => b.id === i.blockId)?.name ?? i.name;
     for (const { muscle, share } of [...(w.main ? [{ muscle: w.main, share: 1 }] : []), ...w.also.map((a) => ({ muscle: a.muscle, share: a.share ?? d.settings.share }))]) {
@@ -448,11 +449,31 @@ export function muscleLoad(d: Data, now = Date.now()): Partial<Record<Muscle, Lo
       if (same) same.sets += sets;
       else load.from.push({ name, sets, share });
     }
-  };
-  for (const s of d.sessions) if (s.endedAt > now - 7 * 864e5) for (const i of s.items) add(i, i.sets.length);
-  for (const i of d.today.items) add(i, i.sets.filter((x) => x.done).length);
+  }
   return out;
 }
+const logged = (s: Session) => s.items.map((item) => ({ item, sets: item.sets.length }));
+
+const inLast = (days: number, s: Session, now: number) => s.endedAt > now - days * DAY;
+
+/** Sets per muscle over the last `days` days (Infinity for all time), including sets ticked off in the current workout. */
+export function muscleLoad(d: Data, now = Date.now(), days = 7): Loads {
+  return loadOf(d, [
+    ...d.sessions.filter((s) => inLast(days, s, now)).flatMap(logged),
+    ...d.today.items.map((item) => ({ item, sets: item.sets.filter((x) => x.done).length })),
+  ]);
+}
+/** How many weeks a period has. All time runs from your first workout, and is never under one. */
+export function weeksIn(d: Data, days: number, now = Date.now()): number {
+  if (days !== Infinity) return days / 7;
+  return Math.max(1, d.sessions.length ? (now - d.sessions[0].startedAt) / DAY / 7 : 0);
+}
+/** Sets per muscle in one finished workout. */
+export function sessionLoad(d: Data, s: Session): Loads {
+  return loadOf(d, logged(s));
+}
+/** How many different exercises trained a muscle. */
+export const exercisesIn = (l: Load) => new Set(l.from.map((f) => f.name)).size;
 
 export function weekStart(t: number): number {
   const x = new Date(t);
@@ -480,14 +501,13 @@ export function attendance(d: Data, weeks: number, now = Date.now()): { at: numb
 export function stats(d: Data, now = Date.now()) {
   const weeks = new Set(d.sessions.map((s) => weekStart(s.startedAt)));
   const w = new Date(weekStart(now));
-  const thisWeek = d.sessions.filter((s) => weekStart(s.startedAt) === w.getTime()).length;
-  if (!thisWeek) w.setDate(w.getDate() - 7); // the current week isn't over, so it can't break the streak
+  if (!weeks.has(w.getTime())) w.setDate(w.getDate() - 7); // the current week isn't over, so it can't break the streak
   let streak = 0;
   while (weeks.has(w.getTime())) {
     streak++;
     w.setDate(w.getDate() - 7);
   }
-  return { thisWeek, total: d.sessions.length, streak };
+  return { last7: d.sessions.filter((s) => inLast(7, s, now)).length, total: d.sessions.length, streak };
 }
 
 /* ---------- loading and importing ---------- */

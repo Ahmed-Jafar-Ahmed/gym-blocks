@@ -197,9 +197,16 @@ describe('progress', () => {
       d.sessions.push({ id: m.uid(), name: '', startedAt: t, endedAt: t, items: [] });
     };
     at(7); at(14); at(28);
-    expect(m.stats(d, now)).toEqual({ thisWeek: 0, total: 3, streak: 2 });
+    expect(m.stats(d, now)).toEqual({ last7: 0, total: 3, streak: 2 });
     at(1);
-    expect(m.stats(d, now)).toEqual({ thisWeek: 1, total: 4, streak: 3 });
+    expect(m.stats(d, now)).toEqual({ last7: 1, total: 4, streak: 3 });
+  });
+
+  it('counts workouts from the last 7 days, even across a Monday', () => {
+    const d = m.fresh();
+    const monday = new Date(2026, 11, 14, 12).getTime();
+    for (const days of [0, 2, 6.9, 7.1]) d.sessions.push({ id: m.uid(), name: '', startedAt: monday - days * 864e5, endedAt: monday - days * 864e5, items: [] });
+    expect(m.stats(d, monday).last7).toBe(3);
   });
 });
 
@@ -255,6 +262,34 @@ describe('muscle map', () => {
     const saved = m.parse(JSON.parse(JSON.stringify(d)));
     expect(saved).toEqual(d);
     expect(m.parse({ ...saved, settings: { unit: 'lb' } }).settings.share).toBe(1); // saves from before this setting
+  });
+
+  it('covers longer periods, and measures all time from the first workout', () => {
+    const d = m.fresh();
+    d.blocks.push(block('a', { works: { main: 'lowerchest', also: [] } }));
+    for (const days of [100, 20, 10, 3]) d.sessions.push({ id: m.uid(), name: '', startedAt: now - days * 864e5, endedAt: now - days * 864e5, items: [{ blockId: 'a', name: 'a', color: 0, sets: [{ weight: 1, reps: 1 }] }] });
+    const sets = (days?: number) => m.muscleLoad(d, now, days).lowerchest?.sets;
+    expect([sets(), sets(14), sets(28), sets(Infinity)]).toEqual([1, 2, 3, 4]);
+    expect([7, 14, 28].map((n) => m.weeksIn(d, n, now))).toEqual([1, 2, 4]);
+    expect(m.weeksIn(d, Infinity, now)).toBeCloseTo(100 / 7);
+    d.sessions.splice(0, 3); // started three days ago
+    expect(m.weeksIn(d, 28, now)).toBe(4);
+    expect(m.weeksIn(d, Infinity, now)).toBe(1);
+    expect(m.weeksIn(m.fresh(), Infinity, now)).toBe(1);
+  });
+
+  it('counts sets and exercises for a single workout', () => {
+    const d = trained();
+    d.today = m.emptyToday();
+    m.saveBlock(d, block('b', { works: { main: 'triceps', also: [] } }));
+    for (const id of ['a', 'a', 'b']) m.insertBlock(d, id)!.sets.forEach((x) => { x.done = true; });
+    const n = d.today.items[0].sets.length;
+    const load = m.sessionLoad(d, m.finish(d, now)!); // the earlier workouts don't count
+    expect(load.lowerchest?.sets).toBe(2 * n);
+    expect(m.exercisesIn(load.lowerchest!)).toBe(1); // the same exercise stacked twice
+    expect(load.triceps?.sets).toBe(2 * n * 0.5 + n);
+    expect(m.exercisesIn(load.triceps!)).toBe(2);
+    expect(load.quads).toBeUndefined();
   });
 
   it('includes ticked sets from the workout in progress', () => {
