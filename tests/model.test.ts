@@ -443,6 +443,17 @@ describe('notes and saving past workouts', () => {
     expect(d.sessions[1]).not.toHaveProperty('note');
   });
 
+  it('keeps long notes whole when loading a save or backup', () => {
+    const d = m.fresh();
+    const long = 'Felt strong today, go up five pounds next time.\n'.repeat(20);
+    d.today.note = long;
+    d.sessions.push({ id: 's', name: 'Push', startedAt: 1, endedAt: 2, note: long, items: [] });
+    const back = m.parse(JSON.parse(JSON.stringify(d)));
+    expect(back.today.note).toBe(long);
+    expect(back.sessions[0].note).toBe(long);
+    expect(m.parse({ ...d, today: { note: 5 } }).today.note).toBe('');
+  });
+
   it('brings a note back for the same workout, next to the one from the last workout', () => {
     const d = setup();
     const go = (name: string, note: string) => { train(d); d.today.name = name; d.today.note = note; m.finish(d); };

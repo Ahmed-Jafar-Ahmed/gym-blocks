@@ -494,6 +494,8 @@ export function stats(d: Data, now = Date.now()) {
 
 const arr = (v: unknown): any[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const str = (v: unknown, or = '') => (typeof v === 'string' ? v.slice(0, 60) : or);
+/** Notes are free text, so unlike names they are never shortened. */
+const noteText = (v: unknown) => (typeof v === 'string' ? v : '');
 const num = (v: unknown, or: number) => (typeof v === 'number' && Number.isFinite(v) ? v : or);
 const color = (v: unknown) => Math.abs(Math.trunc(num(v, 0))) % COLORS.length;
 
@@ -522,7 +524,7 @@ export function parse(raw: unknown): Data {
     today: {
       name: str(t.name),
       startedAt: typeof t.startedAt === 'number' ? t.startedAt : null,
-      note: str(t.note),
+      note: noteText(t.note),
       items: fixPairs(arr(t.items).map((i) => ({
         id: str(i.id) || uid(), blockId: str(i.blockId), name: str(i.name, 'Exercise'), color: color(i.color),
         rest: clamp(i.rest, 'rest'), ...(str(i.pair) && { pair: str(i.pair) }),
@@ -531,7 +533,7 @@ export function parse(raw: unknown): Data {
     },
     sessions: arr(r.sessions).map((s) => ({
       id: str(s.id) || uid(), name: str(s.name, 'Workout'), startedAt: num(s.startedAt, 0), endedAt: num(s.endedAt, 0),
-      ...(str(s.note) && { note: str(s.note) }),
+      ...(noteText(s.note) && { note: noteText(s.note) }),
       items: fixPairs(arr(s.items).map((i) => ({
         blockId: str(i.blockId), name: str(i.name, 'Exercise'), color: color(i.color),
         ...(parseWorks(i.works) && { works: parseWorks(i.works)! }),
